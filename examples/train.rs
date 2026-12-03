@@ -69,7 +69,40 @@ fn main() {
                 pairs: 4,
             };
 
-            config.structured_recall = true;
+            config.structured_pairs = true;
+        }
+
+        "chase-single" => {
+            config.task = SyntheticTask::PointerChasing {
+                nodes: 8,
+                min_hops: 1,
+                max_hops: 1,
+            };
+
+            config.structured_pairs = true;
+            config.steps = 5000;
+        }
+
+        "chase-multi" => {
+            config.task = SyntheticTask::PointerChasing {
+                nodes: 8,
+                min_hops: 1,
+                max_hops: 4,
+            };
+
+            config.structured_pairs = true;
+            config.steps = 10000;
+        }
+
+        "chase-structured" => {
+            config.task = SyntheticTask::PointerChasing {
+                nodes: 16,
+                min_hops: 1,
+                max_hops: 4,
+            };
+
+            config.structured_pairs = true;
+            config.steps = 10000;
         }
 
         _ => panic!("Unknown experiment: {experiment}"),

@@ -12,6 +12,7 @@ pub struct TokenEncoder {
     position_embedding: Embedding,
     max_seq_len: usize,
     pair_projection: Option<Linear>,
+    pair_query_len: usize,
 }
 impl TokenEncoder {
     pub fn new(
@@ -38,21 +39,35 @@ impl TokenEncoder {
                 .init(device),
             max_seq_len,
             pair_projection: None,
+            pair_query_len: 2,
         }
     }
 
-    pub fn with_structured_recall(
+    pub fn with_structured_pairs(
         mut self,
         hidden_dim: usize,
+        query_len: usize,
         device: &Device,
     ) -> Self {
+        assert!(query_len > 0);
+
         self.pair_projection = Some(
             LinearConfig::new(hidden_dim * 2, hidden_dim)
                 .with_bias(false)
                 .init(device),
         );
 
+        self.pair_query_len = query_len;
+
         self
+    }
+
+    pub fn with_structured_recall(
+        self,
+        hidden_dim: usize,
+        device: &Device,
+    ) -> Self {
+        self.with_structured_pairs(hidden_dim, 2, device)
     }
 
     pub fn forward(&self, tokens: Tensor<2, Int>) -> Tensor<3> {
@@ -76,7 +91,11 @@ impl TokenEncoder {
 
         match &self.pair_projection {
             Some(projection) => {
-                Self::encode_relations(input, projection)
+                Self::encode_relations(
+                    input,
+                    projection,
+                    self.pair_query_len,
+                )
             }
             None => input,
         }
@@ -85,13 +104,18 @@ impl TokenEncoder {
     fn encode_relations(
         input: Tensor<3>,
         projection: &Linear,
+        query_len: usize,
     ) -> Tensor<3> {
         let [batch, seq_len, hidden] = input.dims();
 
-        assert!(seq_len >= 5);
-        assert_eq!((seq_len - 3) % 2, 0);
+        assert!(seq_len >= query_len + 3);
 
-        let pairs = (seq_len - 3) / 2;
+        let relations_end = seq_len - query_len;
+        let relations_len = relations_end - 1;
+
+        assert_eq!(relations_len % 2, 0);
+
+        let pairs = relations_len / 2;
 
         let header = input.clone().slice([
             0..batch,
@@ -101,13 +125,13 @@ impl TokenEncoder {
 
         let relations = input.clone().slice([
             0..batch,
-            1..seq_len - 2,
+            1..relations_end,
             0..hidden,
         ]);
 
         let query = input.slice([
             0..batch,
-            seq_len - 2..seq_len,
+            relations_end..seq_len,
             0..hidden,
         ]);
 
@@ -310,6 +334,53 @@ mod tests {
             before.iter().zip(&after)
                 .any(|(a, b)| (a - b).abs() > 1e-7)
         );
+    }
+    
+    fn check_structured_chase(device: Device) {
+        let device = device.autodiff();
+
+        let encoder = TokenEncoder::new(
+            256, 32, 8, &device,
+        )
+            .with_structured_pairs(8, 3, &device);
+
+        // A -> B -> C -> A
+        let tokens = Tensor::<2, Int>::from_data(
+            [[1, 16, 17, 17, 18, 18, 16, 2, 16, 145]],
+            &device,
+        );
+
+        let output = encoder.forward(tokens);
+
+        // Header + 3 relations + 3 query tokens
+        assert_eq!(output.dims(), [1, 7, 8]);
+
+        let grads = output.square().mean().backward();
+
+        let grad = encoder.pair_projection
+            .as_ref()
+            .unwrap()
+            .weight
+            .grad(&grads)
+            .unwrap();
+
+        assert_eq!(grad.dims(), [16, 8]);
+
+        let data = grad.to_data();
+        let values = data.as_slice::<f32>().unwrap();
+
+        assert!(values.iter().all(|v| v.is_finite()));
+        assert!(values.iter().any(|v| *v != 0.0));
+    }
+
+    #[test]
+    fn structured_chase_cpu() {
+        check_structured_chase(Device::flex());
+    }
+
+    #[test]
+    fn structured_chase_cuda() {
+        check_structured_chase(Device::cuda(0));
     }
 
     #[test]

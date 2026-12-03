@@ -82,6 +82,21 @@ impl FormaLM {
         self
     }
 
+    pub fn with_structured_chase(
+        mut self,
+        config: &FormaLMConfig,
+        device: &Device,
+    ) -> Self {
+        self.token_encoder = self.token_encoder
+            .with_structured_pairs(
+                config.hidden_dim,
+                3,
+                device,
+            );
+
+        self
+    }
+
     pub fn encode(&self, tokens: Tensor<2, Int>) -> Tensor<3> {
         let [batch, _] = tokens.dims();
 
