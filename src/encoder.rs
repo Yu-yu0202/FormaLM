@@ -1,0 +1,262 @@
+use burn::module::Module;
+use burn::nn::{
+    Embedding, EmbeddingConfig, Initializer, RmsNorm, RmsNormConfig,
+};
+use burn::tensor::{Device, Int, Tensor};
+
+use crate::attention::MultiHeadAttention;
+
+#[derive(Module, Debug)]
+pub struct TokenEncoder {
+    token_embedding: Embedding,
+    position_embedding: Embedding,
+    max_seq_len: usize,
+}
+
+impl TokenEncoder {
+    pub fn new(
+        vocab_size: usize,
+        max_seq_len: usize,
+        hidden_dim: usize,
+        device: &Device,
+    ) -> Self {
+        assert!(vocab_size > 0);
+        assert!(max_seq_len > 0);
+        assert!(hidden_dim > 0);
+
+        let initializer = Initializer::Normal {
+            mean: 0.0,
+            std: 0.02,
+        };
+
+        Self {
+            token_embedding: EmbeddingConfig::new(vocab_size, hidden_dim)
+                .with_initializer(initializer.clone())
+                .init(device),
+            position_embedding: EmbeddingConfig::new(max_seq_len, hidden_dim)
+                .with_initializer(initializer)
+                .init(device),
+            max_seq_len,
+        }
+    }
+
+    pub fn forward(&self, tokens: Tensor<2, Int>) -> Tensor<3> {
+        let [batch, seq_len] = tokens.dims();
+
+        assert!(batch > 0 && seq_len > 0);
+        assert!(seq_len <= self.max_seq_len);
+
+        let device = tokens.device();
+
+        let positions = Tensor::<1, Int>::arange(
+            0..seq_len as i64,
+            &device,
+        )
+            .reshape([1, seq_len]);
+
+        let token_embeddings = self.token_embedding.forward(tokens);
+        let position_embeddings = self.position_embedding.forward(positions);
+
+        token_embeddings + position_embeddings
+    }
+}
+
+#[derive(Module, Debug)]
+pub struct InputEncoder {
+    query_norm: RmsNorm,
+    input_norm: RmsNorm,
+    attention: MultiHeadAttention,
+}
+
+impl InputEncoder {
+    pub fn new(
+        hidden_dim: usize,
+        num_heads: usize,
+        device: &Device,
+    ) -> Self {
+        Self {
+            query_norm: RmsNormConfig::new(hidden_dim)
+                .with_epsilon(1e-5)
+                .init(device),
+            input_norm: RmsNormConfig::new(hidden_dim)
+                .with_epsilon(1e-5)
+                .init(device),
+            attention: MultiHeadAttention::new(
+                hidden_dim,
+                num_heads,
+                device,
+            ),
+        }
+    }
+
+    pub fn forward(
+        &self,
+        input: Tensor<3>,
+        state: Tensor<3>,
+    ) -> Tensor<3> {
+        let [batch, seq_len, hidden] = input.dims();
+        let [state_batch, slots, state_hidden] = state.dims();
+
+        assert_eq!(batch, state_batch);
+        assert_eq!(hidden, state_hidden);
+        assert!(seq_len > 0 && slots > 0);
+
+        let query = self.query_norm.forward(state.clone());
+        let kv = self.input_norm.forward(input);
+
+        let update = self.attention.forward(
+            query,
+            kv.clone(),
+            kv,
+        );
+
+        state + update
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use burn::optim::{GradientsParams, SgdConfig};
+
+    use crate::workspace::LatentWorkspace;
+
+    fn values<const D: usize>(tensor: Tensor<D>) -> Vec<f32> {
+        let data = tensor.to_data();
+        data.as_slice::<f32>().unwrap().to_vec()
+    }
+
+    fn assert_valid_gradient<const D: usize>(grad: Tensor<D>) {
+        let values = values(grad);
+
+        assert!(values.iter().all(|v| v.is_finite()));
+        assert!(values.iter().any(|v| *v != 0.0));
+    }
+
+    fn check_encoder(device: Device) {
+        let device = device.autodiff();
+
+        let token_encoder = TokenEncoder::new(16, 8, 8, &device);
+        let encoder = InputEncoder::new(8, 2, &device);
+        let workspace = LatentWorkspace::new(4, 8, &device);
+
+        let tokens = Tensor::<2, Int>::from_data(
+            [
+                [1, 2, 3, 4],
+                [3, 2, 1, 4],
+            ],
+            &device,
+        );
+
+        // Token embedding
+        let input = token_encoder.forward(tokens);
+
+        assert_eq!(input.dims(), [2, 4, 8]);
+
+        // Input cross-attention
+        let state = workspace.initialize(2);
+        let initial = values(state.clone());
+
+        let output = encoder.forward(input, state);
+
+        assert_eq!(output.dims(), [2, 4, 8]);
+
+        let encoded = values(output.clone());
+
+        assert!(encoded.iter().all(|v| v.is_finite()));
+
+        // The workspace must change after reading the input.
+        assert!(
+            encoded.iter().zip(&initial)
+                .any(|(a, b)| (a - b).abs() > 1e-5)
+        );
+
+        // Different token order must affect the result.
+        assert!(
+            encoded[..32].iter().zip(&encoded[32..])
+                .any(|(a, b)| (a - b).abs() > 1e-5)
+        );
+
+        // Verify batch isolation.
+        let single = Tensor::<2, Int>::from_data(
+            [[1, 2, 3, 4]],
+            &device,
+        );
+
+        let single = encoder.forward(
+            token_encoder.forward(single),
+            workspace.initialize(1),
+        );
+
+        for (actual, expected) in values(single)
+            .iter()
+            .zip(&encoded[..32])
+        {
+            assert!((actual - expected).abs() < 1e-4);
+        }
+
+        // Different sequence lengths produce the same workspace shape.
+        let short = Tensor::<2, Int>::from_data(
+            [[1, 2]],
+            &device,
+        );
+
+        let short = encoder.forward(
+            token_encoder.forward(short),
+            workspace.initialize(1),
+        );
+
+        assert_eq!(short.dims(), [1, 4, 8]);
+
+        // End-to-end backward pass
+        let loss = output.square().mean();
+        let grads = loss.backward();
+
+        assert_valid_gradient(
+            token_encoder.token_embedding.weight
+                .grad(&grads)
+                .unwrap(),
+        );
+
+        assert_valid_gradient(
+            token_encoder.position_embedding.weight
+                .grad(&grads)
+                .unwrap(),
+        );
+
+        assert_valid_gradient(
+            encoder.query_norm.gamma.grad(&grads).unwrap(),
+        );
+
+        assert_valid_gradient(
+            encoder.input_norm.gamma.grad(&grads).unwrap(),
+        );
+
+        // Verify that gradients also reach the initial workspace.
+        let before = values(workspace.initialize(1));
+        let grads = GradientsParams::from_grads(grads, &workspace);
+
+        let mut optimizer = SgdConfig::new().init();
+        let workspace = optimizer.step(0.1, workspace, grads);
+
+        let after = values(workspace.initialize(1));
+
+        assert!(after.iter().all(|v| v.is_finite()));
+
+        assert!(
+            before.iter().zip(&after)
+                .any(|(a, b)| (a - b).abs() > 1e-7)
+        );
+    }
+
+    #[test]
+    fn encoder_cpu() {
+        check_encoder(Device::flex());
+    }
+
+    #[test]
+    fn encoder_cuda() {
+        check_encoder(Device::cuda(0));
+    }
+}

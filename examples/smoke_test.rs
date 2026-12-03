@@ -3,6 +3,8 @@ use burn::nn::{Initializer, LinearConfig};
 use burn::optim::{GradientsParams, SgdConfig};
 use burn::tensor::{Device, Tensor};
 
+pub mod train;
+
 const LEARNING_RATE: f64 = 0.1;
 const STEPS: usize = 50;
 

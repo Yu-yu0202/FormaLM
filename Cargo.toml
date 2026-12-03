@@ -5,6 +5,7 @@ edition = "2024"
 
 [dependencies]
 burn = { version = "0.22.1", features = ["flex", "cuda", "autodiff"] }
+rand = "0.10.4"
 
 [profile.dev]
 debug = "line-tables-only"
