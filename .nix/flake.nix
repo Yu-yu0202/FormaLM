@@ -32,6 +32,7 @@
         ] ++ cudaLibs;
 
         CUDARC_CUDA_VERSION = "13020";
+        CUDA_PATH = "${cuda.cuda_nvcc}";
 
         shellHook = ''
           export LD_LIBRARY_PATH="/run/opengl-driver/lib:${pkgs.lib.makeLibraryPath cudaLibs}''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
