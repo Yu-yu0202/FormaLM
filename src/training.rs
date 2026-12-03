@@ -42,6 +42,7 @@ fn batch_to_tensors(
 pub struct TrainingConfig {
     pub model: FormaLMConfig,
     pub task: SyntheticTask,
+    pub init_checkpoint: Option<String>,
 
     pub batch_size: usize,
     pub steps: usize,
@@ -70,6 +71,8 @@ impl Default for TrainingConfig {
             task: SyntheticTask::AssociativeRecall {
                 pairs: 4,
             },
+
+            init_checkpoint: None,
 
             batch_size: 32,
             steps: 1000,
@@ -187,6 +190,15 @@ pub fn train(
                 )
             }
         };
+    }
+
+    if let Some(path) = &config.init_checkpoint {
+        model = model
+            .try_load_file(path)
+            .expect("Failed to load initial checkpoint")
+            .train();
+
+        println!("Loaded initial checkpoint: {path}");
     }
 
     let mut optimizer = AdamWConfig::new()

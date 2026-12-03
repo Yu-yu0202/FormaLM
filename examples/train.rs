@@ -105,6 +105,28 @@ fn main() {
             config.steps = 10000;
         }
 
+        "chase-double" => {
+            config.task = SyntheticTask::PointerChasing {
+                nodes: 8,
+                min_hops: 1,
+                max_hops: 2,
+            };
+
+            config.structured_pairs = true;
+            config.steps = 5000;
+        }
+
+        "chase-triple" => {
+            config.task = SyntheticTask::PointerChasing {
+                nodes: 8,
+                min_hops: 1,
+                max_hops: 3,
+            };
+
+            config.structured_pairs = true;
+            config.steps = 5000;
+        }
+
         _ => panic!("Unknown experiment: {experiment}"),
     }
 
@@ -116,6 +138,12 @@ fn main() {
         config.iterations = iterations.parse()
             .expect("Invalid iterations");
     }
+
+    config.init_checkpoint = args.get(4).cloned();
+    config.train_seed = env::var("TRAIN_SEED")
+        .ok()
+        .map(|s| s.parse::<u64>().expect("Invalid TRAIN_SEED"))
+        .unwrap_or_else(rand::random::<u64>);
 
     println!("Backend: {backend}");
     println!("Config: {config:#?}");
