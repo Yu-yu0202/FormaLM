@@ -64,6 +64,14 @@ fn main() {
             config.steps = 3000;
         }
 
+        "recall-structured" => {
+            config.task = SyntheticTask::AssociativeRecall {
+                pairs: 4,
+            };
+
+            config.structured_recall = true;
+        }
+
         _ => panic!("Unknown experiment: {experiment}"),
     }
 

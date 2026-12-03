@@ -59,6 +59,7 @@ pub struct TrainingConfig {
     pub eval_seed: u64,
 
     pub overfit: bool,
+    pub structured_recall: bool,
 }
 
 impl Default for TrainingConfig {
@@ -86,6 +87,7 @@ impl Default for TrainingConfig {
             eval_seed: 43,
 
             overfit: false,
+            structured_recall: false,
         }
     }
 }
@@ -169,6 +171,17 @@ pub fn train(
     device.seed(config.model_seed);
 
     let mut model = FormaLM::new(&config.model, &device);
+    if config.structured_recall {
+        assert!(matches!(
+        config.task,
+        SyntheticTask::AssociativeRecall { .. }
+    ));
+
+        model = model.with_structured_recall(
+            &config.model,
+            &device,
+        );
+    }
 
     let mut optimizer = AdamWConfig::new()
         .with_weight_decay(config.weight_decay)

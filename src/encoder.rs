@@ -1,6 +1,6 @@
 use burn::module::Module;
 use burn::nn::{
-    Embedding, EmbeddingConfig, Initializer, RmsNorm, RmsNormConfig,
+    Embedding, EmbeddingConfig, Initializer, RmsNorm, RmsNormConfig, Linear, LinearConfig,
 };
 use burn::tensor::{Device, Int, Tensor};
 
@@ -11,8 +11,8 @@ pub struct TokenEncoder {
     token_embedding: Embedding,
     position_embedding: Embedding,
     max_seq_len: usize,
+    pair_projection: Option<Linear>,
 }
-
 impl TokenEncoder {
     pub fn new(
         vocab_size: usize,
@@ -37,7 +37,22 @@ impl TokenEncoder {
                 .with_initializer(initializer)
                 .init(device),
             max_seq_len,
+            pair_projection: None,
         }
+    }
+
+    pub fn with_structured_recall(
+        mut self,
+        hidden_dim: usize,
+        device: &Device,
+    ) -> Self {
+        self.pair_projection = Some(
+            LinearConfig::new(hidden_dim * 2, hidden_dim)
+                .with_bias(false)
+                .init(device),
+        );
+
+        self
     }
 
     pub fn forward(&self, tokens: Tensor<2, Int>) -> Tensor<3> {
@@ -57,7 +72,54 @@ impl TokenEncoder {
         let token_embeddings = self.token_embedding.forward(tokens);
         let position_embeddings = self.position_embedding.forward(positions);
 
-        token_embeddings + position_embeddings
+        let input = token_embeddings + position_embeddings;
+
+        match &self.pair_projection {
+            Some(projection) => {
+                Self::encode_relations(input, projection)
+            }
+            None => input,
+        }
+    }
+
+    fn encode_relations(
+        input: Tensor<3>,
+        projection: &Linear,
+    ) -> Tensor<3> {
+        let [batch, seq_len, hidden] = input.dims();
+
+        assert!(seq_len >= 5);
+        assert_eq!((seq_len - 3) % 2, 0);
+
+        let pairs = (seq_len - 3) / 2;
+
+        let header = input.clone().slice([
+            0..batch,
+            0..1,
+            0..hidden,
+        ]);
+
+        let relations = input.clone().slice([
+            0..batch,
+            1..seq_len - 2,
+            0..hidden,
+        ]);
+
+        let query = input.slice([
+            0..batch,
+            seq_len - 2..seq_len,
+            0..hidden,
+        ]);
+
+        let relations = relations.reshape([
+            batch,
+            pairs,
+            hidden * 2,
+        ]);
+
+        let relations = projection.forward(relations);
+
+        Tensor::cat(vec![header, relations, query], 1)
     }
 }
 
