@@ -2,7 +2,9 @@ use burn::module::Module;
 use burn::tensor::{Device, Int, Tensor};
 
 use crate::decoder::OutputDecoder;
-use crate::encoder::{InputEncoder, TokenEncoder};
+use crate::encoder::{
+    InputEncoder, InputSegment, TokenEncoder,
+};
 use crate::reasoning::RecurrentReasoningCore;
 use crate::workspace::LatentWorkspace;
 
@@ -95,6 +97,44 @@ impl FormaLM {
             );
 
         self
+    }
+
+    pub fn with_structured_input(
+        mut self,
+        config: &FormaLMConfig,
+        device: &Device,
+    ) -> Self {
+        self.token_encoder = self.token_encoder
+            .with_pair_projection(config.hidden_dim, device);
+
+        self
+    }
+
+    pub fn encode_with_layout(
+        &self,
+        tokens: Tensor<2, Int>,
+        layout: &[InputSegment],
+    ) -> Tensor<3> {
+        let [batch, _] = tokens.dims();
+
+        let input = self.token_encoder
+            .forward_with_layout(tokens, layout);
+
+        let state = self.workspace.initialize(batch);
+
+        self.input_encoder.forward(input, state)
+    }
+
+    pub fn forward_with_layout(
+        &self,
+        tokens: Tensor<2, Int>,
+        layout: &[InputSegment],
+        iterations: usize,
+    ) -> Tensor<2> {
+        let state = self.encode_with_layout(tokens, layout);
+        let state = self.reason(state, iterations);
+
+        self.decode(state)
     }
 
     pub fn encode(&self, tokens: Tensor<2, Int>) -> Tensor<3> {
@@ -227,6 +267,77 @@ mod tests {
         let updated_loss: f32 = loss.into_scalar();
 
         assert!(updated_loss.is_finite());
+    }
+
+    fn check_generalized_input(device: Device) {
+        use InputSegment::{Ordered, UnorderedPairs};
+
+        let config = FormaLMConfig::default();
+
+        let model = FormaLM::new(&config, &device)
+            .with_structured_input(&config, &device);
+
+        let recall = Tensor::<2, Int>::from_data(
+            [
+                [0, 16, 80, 17, 81, 2, 16],
+                [0, 17, 81, 16, 80, 2, 16],
+            ],
+            &device,
+        );
+
+        let layout = [
+            Ordered(1),
+            UnorderedPairs(2),
+            Ordered(2),
+        ];
+
+        let output = model.forward_with_layout(
+            recall,
+            &layout,
+            2,
+        );
+
+        assert_eq!(output.dims(), [2, 256]);
+
+        let logits = values(output);
+
+        assert!(logits.iter().all(|v| v.is_finite()));
+
+        // Reordering complete pairs must not affect the output.
+        for (a, b) in logits[..256].iter().zip(&logits[256..]) {
+            assert!((a - b).abs() < 1e-4);
+        }
+
+        // The same model can process another input structure.
+        let chase = Tensor::<2, Int>::from_data(
+            [[1, 16, 17, 17, 18, 18, 16, 2, 16, 145]],
+            &device,
+        );
+
+        let layout = [
+            Ordered(1),
+            UnorderedPairs(3),
+            Ordered(3),
+        ];
+
+        let output = model.forward_with_layout(
+            chase,
+            &layout,
+            2,
+        );
+
+        assert_eq!(output.dims(), [1, 256]);
+        assert!(values(output).iter().all(|v| v.is_finite()));
+    }
+
+    #[test]
+    fn generalized_input_cpu() {
+        check_generalized_input(Device::flex());
+    }
+
+    #[test]
+    fn generalized_input_cuda() {
+        check_generalized_input(Device::cuda(0));
     }
 
     #[test]

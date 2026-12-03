@@ -6,6 +6,28 @@ use burn::tensor::{Device, Int, Tensor};
 
 use crate::attention::MultiHeadAttention;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InputSegment {
+    Ordered(usize),
+    UnorderedPairs(usize),
+}
+
+impl InputSegment {
+    pub fn token_len(self) -> usize {
+        match self {
+            Self::Ordered(len) => len,
+            Self::UnorderedPairs(count) => count * 2,
+        }
+    }
+
+    pub fn position_len(self) -> usize {
+        match self {
+            Self::Ordered(len) => len,
+            Self::UnorderedPairs(_) => 2,
+        }
+    }
+}
+
 #[derive(Module, Debug)]
 pub struct TokenEncoder {
     token_embedding: Embedding,
@@ -43,6 +65,20 @@ impl TokenEncoder {
         }
     }
 
+    pub fn with_pair_projection(
+        mut self,
+        hidden_dim: usize,
+        device: &Device,
+    ) -> Self {
+        self.pair_projection = Some(
+            LinearConfig::new(hidden_dim * 2, hidden_dim)
+                .with_bias(false)
+                .init(device),
+        );
+
+        self
+    }
+
     pub fn with_structured_pairs(
         mut self,
         hidden_dim: usize,
@@ -51,15 +87,8 @@ impl TokenEncoder {
     ) -> Self {
         assert!(query_len > 0);
 
-        self.pair_projection = Some(
-            LinearConfig::new(hidden_dim * 2, hidden_dim)
-                .with_bias(false)
-                .init(device),
-        );
-
         self.pair_query_len = query_len;
-
-        self
+        self.with_pair_projection(hidden_dim, device)
     }
 
     pub fn with_structured_recall(
@@ -99,6 +128,84 @@ impl TokenEncoder {
             }
             None => input,
         }
+    }
+
+    pub fn forward_with_layout(
+        &self,
+        tokens: Tensor<2, Int>,
+        layout: &[InputSegment],
+    ) -> Tensor<3> {
+        let [batch, seq_len] = tokens.dims();
+
+        assert!(batch > 0 && seq_len > 0);
+        assert!(seq_len <= self.max_seq_len);
+
+        assert_eq!(
+        layout.iter().map(|s| s.token_len()).sum::<usize>(),
+        seq_len,
+    );
+
+        let device = tokens.device();
+        let input = self.token_embedding.forward(tokens);
+        let [_, _, hidden] = input.dims();
+
+        let mut offset = 0;
+        let mut position = 0;
+        let mut segments = Vec::with_capacity(layout.len());
+
+        for &segment in layout {
+            let len = segment.token_len();
+            let position_len = segment.position_len();
+
+            assert!(len > 0);
+
+            let embeddings = input.clone().slice([
+                0..batch,
+                offset..offset + len,
+                0..hidden,
+            ]);
+
+            let positions = Tensor::<1, Int>::arange(
+                position as i64..(position + position_len) as i64,
+                &device,
+            )
+                .reshape([1, position_len]);
+
+            let position_embeddings =
+                self.position_embedding.forward(positions);
+
+            let output = match segment {
+                InputSegment::Ordered(_) => {
+                    embeddings + position_embeddings
+                }
+
+                InputSegment::UnorderedPairs(count) => {
+                    let projection = self.pair_projection
+                        .as_ref()
+                        .expect("Pair projection is not initialized");
+
+                    let embeddings = embeddings.reshape([
+                        batch, count, 2, hidden,
+                    ]);
+
+                    let positions = position_embeddings.reshape([
+                        1, 1, 2, hidden,
+                    ]);
+
+                    let pairs = (embeddings + positions)
+                        .reshape([batch, count, hidden * 2]);
+
+                    projection.forward(pairs)
+                }
+            };
+
+            segments.push(output);
+
+            offset += len;
+            position += position_len;
+        }
+
+        Tensor::cat(segments, 1)
     }
 
     fn encode_relations(

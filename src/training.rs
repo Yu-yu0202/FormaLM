@@ -13,6 +13,7 @@ use rand::{SeedableRng, rngs::StdRng};
 
 use crate::dataset::synthetic::{Batch, SyntheticTask};
 use crate::model::{FormaLM, FormaLMConfig};
+use crate::encoder::InputSegment;
 
 fn batch_to_tensors(
     batch: Batch,
@@ -42,6 +43,7 @@ fn batch_to_tensors(
 pub struct TrainingConfig {
     pub model: FormaLMConfig,
     pub task: SyntheticTask,
+    pub joint_tasks: Vec<SyntheticTask>,
     pub init_checkpoint: Option<String>,
 
     pub batch_size: usize,
@@ -68,6 +70,7 @@ impl Default for TrainingConfig {
         Self {
             model: FormaLMConfig::default(),
 
+            joint_tasks: vec![],
             task: SyntheticTask::AssociativeRecall {
                 pairs: 4,
             },
@@ -102,9 +105,45 @@ pub struct Metrics {
     pub samples: usize,
 }
 
+pub fn synthetic_layout(
+    task: SyntheticTask,
+) -> [InputSegment; 3] {
+    use InputSegment::{Ordered, UnorderedPairs};
+
+    match task {
+        SyntheticTask::AssociativeRecall { pairs } => [
+            Ordered(1),
+            UnorderedPairs(pairs),
+            Ordered(2),
+        ],
+
+        SyntheticTask::PointerChasing { nodes, .. } => [
+            Ordered(1),
+            UnorderedPairs(nodes),
+            Ordered(3),
+        ],
+    }
+}
+
 pub fn evaluate(
     model: &FormaLM,
     batches: &[Batch],
+    iterations: usize,
+    device: &Device,
+) -> Metrics {
+    evaluate_with_layout(
+        model,
+        batches,
+        None,
+        iterations,
+        device,
+    )
+}
+
+pub fn evaluate_with_layout(
+    model: &FormaLM,
+    batches: &[Batch],
+    layout: Option<&[InputSegment]>,
     iterations: usize,
     device: &Device,
 ) -> Metrics {
@@ -127,7 +166,12 @@ pub fn evaluate(
         let (tokens, targets) =
             batch_to_tensors(batch.clone(), &device);
 
-        let logits = model.forward(tokens, iterations);
+        let logits = match layout {
+            Some(layout) => {
+                model.forward_with_layout(tokens, layout, iterations)
+            }
+            None => model.forward(tokens, iterations),
+        };
 
         let loss = criterion.forward(
             logits.clone(),
@@ -160,6 +204,49 @@ pub fn evaluate(
     }
 }
 
+fn evaluate_suite(
+    model: &FormaLM,
+    validation: &[(SyntheticTask, Vec<Batch>)],
+    generalized: bool,
+    iterations: usize,
+    device: &Device,
+) -> Metrics {
+    let mut total_loss = 0.0;
+    let mut total_accuracy = 0.0;
+    let mut total_samples = 0;
+
+    for (task, batches) in validation {
+        let layout = generalized
+            .then(|| synthetic_layout(*task));
+
+        let metrics = evaluate_with_layout(
+            model,
+            batches,
+            layout.as_ref().map(|layout| &layout[..]),
+            iterations,
+            device,
+        );
+
+        if generalized {
+            println!(
+                "  {task:?}: loss={:.6} acc={:.2}%",
+                metrics.loss,
+                metrics.accuracy * 100.0,
+            );
+        }
+
+        total_loss += metrics.loss * metrics.samples as f64;
+        total_accuracy += metrics.accuracy * metrics.samples as f64;
+        total_samples += metrics.samples;
+    }
+
+    Metrics {
+        loss: total_loss / total_samples as f64,
+        accuracy: total_accuracy / total_samples as f64,
+        samples: total_samples,
+    }
+}
+
 pub fn train(
     config: &TrainingConfig,
     device: &Device,
@@ -168,14 +255,34 @@ pub fn train(
     assert!(config.batch_size > 0);
     assert!(config.eval_interval > 0);
     assert!(config.eval_batches > 0);
-    assert!(config.task.seq_len() <= config.model.max_seq_len);
+    let generalized = !config.joint_tasks.is_empty();
+
+    let tasks = if generalized {
+        config.joint_tasks.as_slice()
+    } else {
+        std::slice::from_ref(&config.task)
+    };
+
+    assert!(
+        tasks.iter().all(|task| {
+            task.seq_len() <= config.model.max_seq_len
+        })
+    );
+
+    assert!(!(generalized && config.structured_pairs));
+    assert!(!(generalized && config.overfit));
 
     let device = device.clone().autodiff();
     device.seed(config.model_seed);
 
     let mut model = FormaLM::new(&config.model, &device);
 
-    if config.structured_pairs {
+    if generalized {
+        model = model.with_structured_input(
+            &config.model,
+            &device,
+        );
+    } else if config.structured_pairs {
         model = match config.task {
             SyntheticTask::AssociativeRecall { .. } => {
                 model.with_structured_recall(
@@ -216,11 +323,21 @@ pub fn train(
     let mut eval_rng = StdRng::seed_from_u64(config.eval_seed);
 
     // Fixed validation dataset.
-    let validation: Vec<_> = (0..config.eval_batches)
-        .map(|_| config.task.batch(
-            config.batch_size,
-            &mut eval_rng,
-        ))
+    let validation: Vec<_> = tasks
+        .iter()
+        .copied()
+        .map(|task| {
+            let batches: Vec<_> = (0..config.eval_batches)
+                .map(|_| {
+                    task.batch(
+                        config.batch_size,
+                        &mut eval_rng,
+                    )
+                })
+                .collect();
+
+            (task, batches)
+        })
         .collect();
 
     // In overfit mode, repeatedly train on a single batch.
@@ -233,9 +350,10 @@ pub fn train(
     println!("Iterations: {}", config.iterations);
     println!("Overfit: {}", config.overfit);
 
-    let initial = evaluate(
+    let initial = evaluate_suite(
         &model,
         &validation,
+        generalized,
         config.iterations,
         &device,
     );
@@ -253,10 +371,11 @@ pub fn train(
     let mut interval_steps = 0usize;
 
     for step in 1..=config.steps {
-        // 1. Generate training batch.
+        let task = tasks[(step - 1) % tasks.len()];
+
         let batch = match &fixed_batch {
             Some(batch) => batch.clone(),
-            None => config.task.batch(
+            None => task.batch(
                 config.batch_size,
                 &mut train_rng,
             ),
@@ -265,11 +384,17 @@ pub fn train(
         let (tokens, targets) =
             batch_to_tensors(batch, &device);
 
-        // 2. Forward.
-        let logits = model.forward(
-            tokens,
-            config.iterations,
-        );
+        let logits = if generalized {
+            let layout = synthetic_layout(task);
+
+            model.forward_with_layout(
+                tokens,
+                &layout,
+                config.iterations,
+            )
+        } else {
+            model.forward(tokens, config.iterations)
+        };
 
         // 3. Loss.
         let loss = criterion.forward(logits, targets);
@@ -311,9 +436,10 @@ pub fn train(
                 (interval_steps * config.batch_size) as f64
                     / elapsed;
 
-            let metrics = evaluate(
+            let metrics = evaluate_suite(
                 &model,
                 &validation,
+                generalized,
                 config.iterations,
                 &device,
             );

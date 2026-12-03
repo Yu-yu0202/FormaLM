@@ -127,6 +127,28 @@ fn main() {
             config.steps = 5000;
         }
 
+        "joint" | "joint-smoke" => {
+            config.joint_tasks = vec![
+                SyntheticTask::AssociativeRecall {
+                    pairs: 4,
+                },
+                SyntheticTask::PointerChasing {
+                    nodes: 8,
+                    min_hops: 1,
+                    max_hops: 1,
+                },
+            ];
+
+            config.steps = 10000;
+
+            if experiment == "joint-smoke" {
+                config.steps = 4;
+                config.batch_size = 4;
+                config.eval_interval = 1;
+                config.eval_batches = 1;
+            }
+        }
+
         _ => panic!("Unknown experiment: {experiment}"),
     }
 
