@@ -1,6 +1,11 @@
 use burn::module::Module;
-use burn::nn::{Embedding, EmbeddingConfig, Initializer, Linear, LinearConfig, RmsNorm, RmsNormConfig};
-use burn::tensor::{Bool, Device, IndexingUpdateOp, Int, Tensor, TensorData, activation::silu};
+use burn::nn::{
+    Embedding, EmbeddingConfig, Initializer, Linear, LinearConfig, RmsNorm, RmsNormConfig,
+};
+use burn::tensor::{
+    Bool, Device, IndexingUpdateOp, Int, Tensor, TensorData,
+    activation::{sigmoid, silu},
+};
 
 use super::batch::{IrBatch, KIND_COUNT, ROLE_COUNT};
 
@@ -10,7 +15,9 @@ pub struct StructuralEncoder {
     role_embedding: Embedding,
     position_embedding: Embedding,
 
-    message_projection: Linear,
+    source_projection: Linear,
+    edge_projection: Linear,
+    edge_norm: RmsNorm,
     norm: RmsNorm,
 
     hidden_dim: usize,
@@ -18,11 +25,7 @@ pub struct StructuralEncoder {
 }
 
 impl StructuralEncoder {
-    pub fn new(
-        hidden_dim: usize,
-        max_position: usize,
-        device: &Device,
-    ) -> Self {
+    pub fn new(hidden_dim: usize, max_position: usize, device: &Device) -> Self {
         assert!(hidden_dim > 0);
         assert!(max_position > 0);
 
@@ -32,32 +35,28 @@ impl StructuralEncoder {
         };
 
         Self {
-            kind_embedding: EmbeddingConfig::new(
-                KIND_COUNT,
-                hidden_dim,
-            )
+            kind_embedding: EmbeddingConfig::new(KIND_COUNT, hidden_dim)
                 .with_initializer(initializer.clone())
                 .init(device),
 
-            role_embedding: EmbeddingConfig::new(
-                ROLE_COUNT,
-                hidden_dim,
-            )
+            role_embedding: EmbeddingConfig::new(ROLE_COUNT, hidden_dim)
                 .with_initializer(initializer.clone())
                 .init(device),
 
-            position_embedding: EmbeddingConfig::new(
-                max_position + 1,
-                hidden_dim,
-            )
+            position_embedding: EmbeddingConfig::new(max_position + 1, hidden_dim)
                 .with_initializer(initializer)
                 .init(device),
 
-            message_projection: LinearConfig::new(
-                hidden_dim * 2,
-                hidden_dim,
-            )
+            source_projection: LinearConfig::new(hidden_dim, hidden_dim)
                 .with_bias(false)
+                .init(device),
+
+            edge_projection: LinearConfig::new(hidden_dim, hidden_dim)
+                .with_bias(false)
+                .init(device),
+
+            edge_norm: RmsNormConfig::new(hidden_dim)
+                .with_epsilon(1e-5)
                 .init(device),
 
             norm: RmsNormConfig::new(hidden_dim)
@@ -179,19 +178,23 @@ impl StructuralEncoder {
 
         let targets = Tensor::<1, Int>::from_data(TensorData::new(targets, [edges]), device);
 
-        // 3. Edge representations.
+        // 3. Edge-conditioned gates.
 
         let edge_features = self.embed(roles, &self.role_embedding, device)
             + self.embed(positions, &self.position_embedding, device);
+
+        let edge_gate = sigmoid(
+            self.edge_projection
+                .forward(self.edge_norm.forward(edge_features)),
+        ) * 2.0;
 
         // 4. Recurrent message passing.
 
         for _ in 0..rounds {
             let source_features = state.clone().select(0, sources.clone());
 
-            let messages = Tensor::cat(vec![source_features, edge_features.clone()], 1);
-
-            let messages = silu(self.message_projection.forward(messages));
+            let messages =
+                silu(self.source_projection.forward(source_features)) * edge_gate.clone();
 
             let aggregated = Tensor::<2>::zeros([nodes, hidden], device).select_assign(
                 0,
@@ -268,7 +271,8 @@ mod tests {
             &encoder.kind_embedding.weight,
             &encoder.role_embedding.weight,
             &encoder.position_embedding.weight,
-            &encoder.message_projection.weight,
+            &encoder.source_projection.weight,
+            &encoder.edge_projection.weight,
         ] {
             let grad = weight.grad(&grads).expect("Missing structural gradient");
 

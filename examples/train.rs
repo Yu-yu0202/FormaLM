@@ -162,9 +162,7 @@ fn experiment_config(experiment: Experiment) -> TrainingConfig {
 
         RecallIr | ChaseIr => {
             let task = match experiment {
-                RecallIr => SyntheticTask::AssociativeRecall {
-                    pairs: 4,
-                },
+                RecallIr => SyntheticTask::AssociativeRecall { pairs: 4 },
 
                 ChaseIr => SyntheticTask::PointerChasing {
                     nodes: 8,

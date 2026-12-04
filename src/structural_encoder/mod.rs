@@ -87,9 +87,7 @@ mod tests {
 
         assert!(encoded.iter().all(|v| v.is_finite()));
 
-        let sample = |index: usize| {
-            &encoded[index * 3 * hidden..(index + 1) * 3 * hidden]
-        };
+        let sample = |index: usize| &encoded[index * 3 * hidden..(index + 1) * 3 * hidden];
 
         let root = |index: usize| &sample(index)[2 * hidden..3 * hidden];
 

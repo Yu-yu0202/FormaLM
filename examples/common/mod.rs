@@ -83,14 +83,7 @@ pub fn load_checkpoint(
     tying: &TyingArgs,
     device: &Device,
 ) -> Result<(FormaLM, bool), Box<dyn Error>> {
-    load_checkpoint_with_structure(
-        path,
-        config,
-        token_input,
-        tying,
-        device,
-        false,
-    )
+    load_checkpoint_with_structure(path, config, token_input, tying, device, false)
 }
 
 pub fn load_checkpoint_with_structure(
@@ -116,9 +109,7 @@ pub fn load_checkpoint_with_structure(
         restore_record(model, record, tying.required())
     };
 
-    restore().map_err(
-        |error| format!("{}: {error}", path.display()).into(),
-    )
+    restore().map_err(|error| format!("{}: {error}", path.display()).into())
 }
 
 fn restore_record(

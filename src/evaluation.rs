@@ -56,28 +56,17 @@ pub(crate) fn forward_batch(
             structural_rounds,
             mode,
         } => {
-            let graphs = batch_to_ir(
-                &batch.tokens,
-                batch.batch_size,
-                batch.seq_len,
-            ).expect("Failed to convert batch to IR");
+            let graphs = batch_to_ir(&batch.tokens, batch.batch_size, batch.seq_len)
+                .expect("Failed to convert batch to IR");
 
             let ir_batch = IrBatch::from_graphs(&graphs);
 
             let targets = Tensor::<1, Int>::from_data(
-                TensorData::new(
-                    batch.targets,
-                    [batch.batch_size],
-                ),
+                TensorData::new(batch.targets, [batch.batch_size]),
                 device,
             );
 
-            let logits = model.forward_ir_with_mode(
-                &ir_batch,
-                structural_rounds,
-                iterations,
-                mode,
-            );
+            let logits = model.forward_ir_with_mode(&ir_batch, structural_rounds, iterations, mode);
 
             (logits, targets)
         }

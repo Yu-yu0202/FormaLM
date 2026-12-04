@@ -6,15 +6,14 @@ use burn::tensor::activation::softmax;
 use burn::tensor::{Device, Int, Tensor, TensorData};
 use clap::Parser;
 
+use formalm::dataset::ir_adapter::tokens_to_ir;
 use formalm::encoder::InputSegment;
 use formalm::model::{FormaLM, FormaLMConfig, ForwardMode, TokenInput};
-use formalm::dataset::ir_adapter::tokens_to_ir;
 use formalm::structural_encoder::IrBatch;
 
 pub mod common;
 use common::{
-    Backend, JOINT_LOGIC_CHECKPOINT, TyingArgs,
-    forward_mode, load_checkpoint_with_structure,
+    Backend, JOINT_LOGIC_CHECKPOINT, TyingArgs, forward_mode, load_checkpoint_with_structure,
 };
 
 #[derive(Parser)]
@@ -139,33 +138,19 @@ fn predict(
 ) -> Result<Vec<(i64, f32)>, String> {
     let logits = match ir_rounds {
         Some(rounds) => {
-            let graph = tokens_to_ir(&tokens)
-                .map_err(|error| error.to_string())?;
+            let graph = tokens_to_ir(&tokens).map_err(|error| error.to_string())?;
 
             let batch = IrBatch::from_graphs(&[graph]);
 
-            model.forward_ir_with_mode(
-                &batch,
-                rounds,
-                iterations,
-                mode,
-            )
+            model.forward_ir_with_mode(&batch, rounds, iterations, mode)
         }
 
         None => {
             let seq_len = tokens.len();
 
-            let input = Tensor::<2, Int>::from_data(
-                TensorData::new(tokens, [1, seq_len]),
-                device,
-            );
+            let input = Tensor::<2, Int>::from_data(TensorData::new(tokens, [1, seq_len]), device);
 
-            mode.forward(
-                model,
-                input,
-                Some(layout),
-                iterations,
-            )
+            mode.forward(model, input, Some(layout), iterations)
         }
     };
 
@@ -179,9 +164,7 @@ fn predict(
         .map(|(id, probability)| (id as i64, probability))
         .collect();
 
-    predictions.sort_unstable_by(
-        |a, b| b.1.total_cmp(&a.1),
-    );
+    predictions.sort_unstable_by(|a, b| b.1.total_cmp(&a.1));
 
     predictions.truncate(5);
 

@@ -5,17 +5,12 @@ use clap::Parser;
 
 use formalm::dataset::logic::LogicSplit;
 use formalm::dataset::synthetic::SyntheticTask;
-use formalm::evaluation::{
-    BatchForward, evaluate_batches, synthetic_layout,
-};
+use formalm::evaluation::{BatchForward, evaluate_batches, synthetic_layout};
 use formalm::model::{FormaLMConfig, ForwardMode, TokenInput};
 
 pub mod common;
 use common::{
-    InferenceArgs,
-    JOINT_LOGIC_CHECKPOINT,
-    load_checkpoint_with_structure,
-    probe_batches,
+    InferenceArgs, JOINT_LOGIC_CHECKPOINT, load_checkpoint_with_structure, probe_batches,
 };
 
 #[derive(Parser)]
@@ -101,21 +96,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             },
         };
 
-        let baseline = evaluate_batches(
-            &model,
-            &batches,
-            input(ForwardMode::Baseline),
-            2,
-            &device,
-        );
+        let baseline = evaluate_batches(&model, &batches, input(ForwardMode::Baseline), 2, &device);
 
-        let recurrent = evaluate_batches(
-            &model,
-            &batches,
-            input(ForwardMode::Recurrent),
-            2,
-            &device,
-        );
+        let recurrent =
+            evaluate_batches(&model, &batches, input(ForwardMode::Recurrent), 2, &device);
 
         println!(
             "{name:<22} {:>9.2}% {:>9.2}% {:>+9.2}",

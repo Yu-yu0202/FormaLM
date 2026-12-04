@@ -7,19 +7,11 @@ use clap::Parser;
 use formalm::dataset::logic::{FALSE, LOGIC, LogicOp, TRUE};
 use formalm::dataset::synthetic::{Batch, Sample};
 use formalm::encoder::InputSegment;
-use formalm::evaluation::{
-    BatchForward, evaluate_batches,
-};
-use formalm::model::{
-    FormaLM, FormaLMConfig, TokenInput,
-};
+use formalm::evaluation::{BatchForward, evaluate_batches};
+use formalm::model::{FormaLM, FormaLMConfig, TokenInput};
 
 pub mod common;
-use common::{
-    InferenceArgs,
-    forward_mode,
-    load_checkpoint_with_structure,
-};
+use common::{InferenceArgs, forward_mode, load_checkpoint_with_structure};
 
 #[derive(Parser)]
 struct Cli {
@@ -82,26 +74,14 @@ fn evaluate_cases(
         let batches: Vec<_> = selected
             .chunks(32)
             .map(|chunk| {
-                Batch::from_rows(
-                    seq_len,
-                    chunk.iter().map(
-                        |sample| (&sample.tokens, target),
-                    ),
-                )
+                Batch::from_rows(seq_len, chunk.iter().map(|sample| (&sample.tokens, target)))
             })
             .collect();
 
-        accuracies[index] = evaluate_batches(
-            model,
-            &batches,
-            input,
-            2,
-            device,
-        ).accuracy;
+        accuracies[index] = evaluate_batches(model, &batches, input, 2, device).accuracy;
     }
 
-    let balanced =
-        (accuracies[0] + accuracies[1]) / 2.0;
+    let balanced = (accuracies[0] + accuracies[1]) / 2.0;
 
     println!(
         "{name:<22} {:>9.2}% {:>9.2}% {:>9.2}% {:>6}",
@@ -274,14 +254,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             },
         };
 
-        evaluate_cases(
-            name,
-            &model,
-            cases,
-            input,
-            labels,
-            &device,
-        );
+        evaluate_cases(name, &model, cases, input, labels, &device);
     }
     Ok(())
 }

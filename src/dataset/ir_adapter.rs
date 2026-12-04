@@ -4,10 +4,7 @@ use std::{error::Error, fmt};
 
 use super::logic::{FALSE, LOGIC, LogicOp, TRUE};
 
-use super::synthetic::{
-    CHASE, HOP_OFFSET, MAX_HOPS, NODE_IDS,
-    QUERY, RECALL, VOCAB_SIZE,
-};
+use super::synthetic::{CHASE, HOP_OFFSET, MAX_HOPS, NODE_IDS, QUERY, RECALL, VOCAB_SIZE};
 
 use crate::ir::{IrBuilder, IrError, IrGraph, Node, NodeId, TokenId};
 
@@ -150,86 +147,57 @@ fn parse_logic(
             op if op == LogicOp::And.token()
                 || op == LogicOp::Or.token()
                 || op == LogicOp::Xor.token() =>
-                {
-                    let rhs = stack.pop().ok_or(
-                        IrAdapterError::InvalidFormat(
-                            "Missing right operand",
-                        ),
-                    )?;
+            {
+                let rhs = stack
+                    .pop()
+                    .ok_or(IrAdapterError::InvalidFormat("Missing right operand"))?;
 
-                    let lhs = stack.pop().ok_or(
-                        IrAdapterError::InvalidFormat(
-                            "Missing left operand",
-                        ),
-                    )?;
+                let lhs = stack
+                    .pop()
+                    .ok_or(IrAdapterError::InvalidFormat("Missing left operand"))?;
 
-                    let operator = atom(builder, op);
+                let operator = atom(builder, op);
 
-                    let node = builder.push(Node::Apply {
-                        operator,
-                        arguments: vec![lhs, rhs],
-                    });
+                let node = builder.push(Node::Apply {
+                    operator,
+                    arguments: vec![lhs, rhs],
+                });
 
-                    stack.push(node);
-                }
+                stack.push(node);
+            }
 
-            name if allow_references
-                && NODE_IDS.contains(&name) =>
-                {
-                    let symbol = builder.intern_symbol(
-                        &[TokenId(name as u32)],
-                    );
+            name if allow_references && NODE_IDS.contains(&name) => {
+                let symbol = builder.intern_symbol(&[TokenId(name as u32)]);
 
-                    let reference = builder.push(
-                        Node::Reference(symbol),
-                    );
+                let reference = builder.push(Node::Reference(symbol));
 
-                    stack.push(reference);
-                }
+                stack.push(reference);
+            }
 
             _ => {
-                return Err(
-                    IrAdapterError::InvalidFormat(
-                        "Unexpected logic token",
-                    ),
-                );
+                return Err(IrAdapterError::InvalidFormat("Unexpected logic token"));
             }
         }
     }
 
     if stack.len() != 1 {
-        return Err(IrAdapterError::InvalidFormat(
-            "Invalid expression",
-        ));
+        return Err(IrAdapterError::InvalidFormat("Invalid expression"));
     }
 
     Ok(stack.pop().unwrap())
 }
 
-fn parse_context_logic(
-    builder: &mut IrBuilder,
-    tokens: &[i64],
-) -> Result<NodeId, IrAdapterError> {
-    let query = tokens.iter()
+fn parse_context_logic(builder: &mut IrBuilder, tokens: &[i64]) -> Result<NodeId, IrAdapterError> {
+    let query = tokens
+        .iter()
         .position(|&token| token == QUERY)
-        .ok_or(IrAdapterError::InvalidFormat(
-            "Missing context query",
-        ))?;
+        .ok_or(IrAdapterError::InvalidFormat("Missing context query"))?;
 
-    let context = relation_context(
-        builder,
-        &tokens[..query],
-    )?;
+    let context = relation_context(builder, &tokens[..query])?;
 
-    let expression = parse_logic(
-        builder,
-        &tokens[query + 1..],
-        true,
-    )?;
+    let expression = parse_logic(builder, &tokens[query + 1..], true)?;
 
-    Ok(builder.push(Node::Sequence(
-        vec![context, expression],
-    )))
+    Ok(builder.push(Node::Sequence(vec![context, expression])))
 }
 
 pub fn tokens_to_ir(tokens: &[i64]) -> Result<IrGraph, IrAdapterError> {
@@ -246,32 +214,20 @@ pub fn tokens_to_ir(tokens: &[i64]) -> Result<IrGraph, IrAdapterError> {
     let mut builder = IrBuilder::new();
 
     let root = match header {
-        RECALL if body.len() >= 2
-            && body[body.len() - 2] == QUERY =>
-            {
-                parse_recall(&mut builder, body)?
-            }
-
-        RECALL => {
-            parse_context_logic(&mut builder, body)?
+        RECALL if body.len() >= 2 && body[body.len() - 2] == QUERY => {
+            parse_recall(&mut builder, body)?
         }
 
-        CHASE => {
-            parse_chase(&mut builder, body)?
-        }
+        RECALL => parse_context_logic(&mut builder, body)?,
 
-        LOGIC if body.contains(&QUERY) => {
-            parse_context_logic(&mut builder, body)?
-        }
+        CHASE => parse_chase(&mut builder, body)?,
 
-        LOGIC => {
-            parse_logic(&mut builder, body, false)?
-        }
+        LOGIC if body.contains(&QUERY) => parse_context_logic(&mut builder, body)?,
+
+        LOGIC => parse_logic(&mut builder, body, false)?,
 
         _ => {
-            return Err(IrAdapterError::InvalidFormat(
-                "Unknown task header",
-            ));
+            return Err(IrAdapterError::InvalidFormat("Unknown task header"));
         }
     };
 
@@ -462,10 +418,14 @@ mod tests {
     fn combined_header_invariance() {
         let mut tokens = vec![
             LOGIC,
-            16, TRUE,
-            17, FALSE,
+            16,
+            TRUE,
+            17,
+            FALSE,
             QUERY,
-            16, 17, LogicOp::And.token(),
+            16,
+            17,
+            LogicOp::And.token(),
         ];
 
         let logic = tokens_to_ir(&tokens).unwrap();
@@ -476,23 +436,16 @@ mod tests {
 
         assert_eq!(logic, recall);
 
-        let Node::Sequence(children) =
-            logic.node(logic.root()).unwrap()
-        else {
+        let Node::Sequence(children) = logic.node(logic.root()).unwrap() else {
             panic!("Expected sequence");
         };
 
-        let Node::Apply { arguments, .. } =
-            logic.node(children[1]).unwrap()
-        else {
+        let Node::Apply { arguments, .. } = logic.node(children[1]).unwrap() else {
             panic!("Expected apply");
         };
 
         for argument in arguments {
-            assert!(matches!(
-            logic.node(*argument),
-            Some(Node::Reference(_)),
-        ));
+            assert!(matches!(logic.node(*argument), Some(Node::Reference(_)),));
         }
     }
 
@@ -500,29 +453,27 @@ mod tests {
     fn embedded_logic_structure() {
         let graph = tokens_to_ir(&[
             LOGIC,
-            16, TRUE,
-            17, FALSE,
+            16,
+            TRUE,
+            17,
+            FALSE,
             QUERY,
-            TRUE, FALSE, LogicOp::And.token(),
-        ]).unwrap();
+            TRUE,
+            FALSE,
+            LogicOp::And.token(),
+        ])
+        .unwrap();
 
-        let Node::Sequence(children) =
-            graph.node(graph.root()).unwrap()
-        else {
+        let Node::Sequence(children) = graph.node(graph.root()).unwrap() else {
             panic!("Expected sequence");
         };
 
-        let Node::Apply { arguments, .. } =
-            graph.node(children[1]).unwrap()
-        else {
+        let Node::Apply { arguments, .. } = graph.node(children[1]).unwrap() else {
             panic!("Expected apply");
         };
 
         for argument in arguments {
-            assert!(matches!(
-            graph.node(*argument),
-            Some(Node::Atom(_)),
-        ));
+            assert!(matches!(graph.node(*argument), Some(Node::Atom(_)),));
         }
     }
 }
