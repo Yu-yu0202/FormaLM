@@ -14,7 +14,7 @@ pub(super) const QUERY: i64 = 2;
 pub(super) const HOP_OFFSET: i64 = 143;
 pub(super) const MAX_HOPS: usize = 16;
 
-const NODE_IDS: Range<i64> = 16..80;
+pub(super) const NODE_IDS: Range<i64> = 16..80;
 const VALUE_IDS: Range<i64> = 80..144;
 
 const MAX_NODES: usize = 64;

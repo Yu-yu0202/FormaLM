@@ -83,18 +83,42 @@ pub fn load_checkpoint(
     tying: &TyingArgs,
     device: &Device,
 ) -> Result<(FormaLM, bool), Box<dyn Error>> {
+    load_checkpoint_with_structure(
+        path,
+        config,
+        token_input,
+        tying,
+        device,
+        false,
+    )
+}
+
+pub fn load_checkpoint_with_structure(
+    path: &Path,
+    config: &FormaLMConfig,
+    token_input: TokenInput,
+    tying: &TyingArgs,
+    device: &Device,
+    structural_encoder: bool,
+) -> Result<(FormaLM, bool), Box<dyn Error>> {
     let restore = || {
         let record = ModuleRecord::load(path)?;
+
         let model = config.init(
             ModelOptions {
                 token_input,
+                structural_encoder,
                 ..Default::default()
             },
             device,
         );
+
         restore_record(model, record, tying.required())
     };
-    restore().map_err(|error| format!("{}: {error}", path.display()).into())
+
+    restore().map_err(
+        |error| format!("{}: {error}", path.display()).into(),
+    )
 }
 
 fn restore_record(

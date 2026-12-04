@@ -88,9 +88,15 @@ impl Default for TrainingConfig {
 }
 
 impl TrainingConfig {
-    fn batch_forward<'a>(&self, layout: Option<&'a [InputSegment]>) -> BatchForward<'a> {
+    fn batch_forward<'a>(
+        &self,
+        layout: Option<&'a [InputSegment]>,
+    ) -> BatchForward<'a> {
         match self.structural_rounds {
-            Some(structural_rounds) => BatchForward::Ir { structural_rounds },
+            Some(structural_rounds) => BatchForward::Ir {
+                structural_rounds,
+                mode: self.forward_mode,
+            },
 
             None => BatchForward::Tokens {
                 layout,

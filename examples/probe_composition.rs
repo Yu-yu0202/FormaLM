@@ -7,11 +7,19 @@ use clap::Parser;
 use formalm::dataset::logic::{FALSE, LOGIC, LogicOp, TRUE};
 use formalm::dataset::synthetic::{Batch, Sample};
 use formalm::encoder::InputSegment;
-use formalm::evaluation::evaluate_with_mode;
-use formalm::model::{FormaLM, FormaLMConfig, ForwardMode, TokenInput};
+use formalm::evaluation::{
+    BatchForward, evaluate_batches,
+};
+use formalm::model::{
+    FormaLM, FormaLMConfig, TokenInput,
+};
 
 pub mod common;
-use common::{InferenceArgs, forward_mode, load_checkpoint};
+use common::{
+    InferenceArgs,
+    forward_mode,
+    load_checkpoint_with_structure,
+};
 
 #[derive(Parser)]
 struct Cli {
@@ -21,6 +29,9 @@ struct Cli {
     /// Re-read the input before each reasoning step.
     #[arg(long)]
     recurrent: bool,
+    /// Use IR input with the specified message-passing rounds.
+    #[arg(long)]
+    ir_rounds: Option<usize>,
 }
 
 const KEYS: usize = 4;
@@ -53,10 +64,9 @@ fn evaluate_cases(
     name: &str,
     model: &FormaLM,
     cases: &[Sample],
-    layout: &[InputSegment],
+    input: BatchForward<'_>,
     labels: [i64; 2],
     device: &Device,
-    mode: ForwardMode,
 ) {
     let seq_len = cases[0].tokens.len();
     let mut accuracies = [0.0; 2];
@@ -72,15 +82,26 @@ fn evaluate_cases(
         let batches: Vec<_> = selected
             .chunks(32)
             .map(|chunk| {
-                Batch::from_rows(seq_len, chunk.iter().map(|sample| (&sample.tokens, target)))
+                Batch::from_rows(
+                    seq_len,
+                    chunk.iter().map(
+                        |sample| (&sample.tokens, target),
+                    ),
+                )
             })
             .collect();
 
-        accuracies[index] =
-            evaluate_with_mode(model, &batches, Some(layout), 2, device, mode).accuracy;
+        accuracies[index] = evaluate_batches(
+            model,
+            &batches,
+            input,
+            2,
+            device,
+        ).accuracy;
     }
 
-    let balanced = (accuracies[0] + accuracies[1]) / 2.0;
+    let balanced =
+        (accuracies[0] + accuracies[1]) / 2.0;
 
     println!(
         "{name:<22} {:>9.2}% {:>9.2}% {:>9.2}% {:>6}",
@@ -97,13 +118,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cli = Cli::parse();
     let device = cli.inference.backend.device();
     let mode = forward_mode(cli.recurrent);
-    let (model, tied_output) = load_checkpoint(
+    let token_input = if cli.ir_rounds.is_some() {
+        TokenInput::Flat
+    } else {
+        TokenInput::Layout
+    };
+
+    let (model, tied_output) = load_checkpoint_with_structure(
         &cli.checkpoint,
         &FormaLMConfig::default(),
-        TokenInput::Layout,
+        token_input,
         &cli.inference.tying,
         &device,
+        cli.ir_rounds.is_some(),
     )?;
+
+    println!("Structural rounds: {:?}", cli.ir_rounds);
 
     println!("Parameters: {}", model.num_params());
     println!("Tied output: {tied_output}");
@@ -232,7 +262,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             [FALSE, TRUE],
         ),
     ] {
-        evaluate_cases(name, &model, cases, layout, labels, &device, mode);
+        let input = match cli.ir_rounds {
+            Some(structural_rounds) => BatchForward::Ir {
+                structural_rounds,
+                mode,
+            },
+
+            None => BatchForward::Tokens {
+                layout: Some(layout),
+                mode,
+            },
+        };
+
+        evaluate_cases(
+            name,
+            &model,
+            cases,
+            input,
+            labels,
+            &device,
+        );
     }
     Ok(())
 }

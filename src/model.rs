@@ -191,19 +191,53 @@ impl FormaLM {
         structural_rounds: usize,
         iterations: usize,
     ) -> Tensor<2> {
-        let encoder = self
-            .structural_encoder
+        self.forward_ir_with_mode(
+            batch,
+            structural_rounds,
+            iterations,
+            ForwardMode::Recurrent,
+        )
+    }
+
+    pub fn forward_ir_with_mode(
+        &self,
+        batch: &IrBatch,
+        structural_rounds: usize,
+        iterations: usize,
+        mode: ForwardMode,
+    ) -> Tensor<2> {
+        let encoder = self.structural_encoder
             .as_ref()
             .expect("Structural encoder is not initialized");
 
         let embedding = self.token_encoder.token_embedding();
-
         let device = embedding.weight.val().device();
 
-        let (input, mask) =
-            encoder.forward_with_padding(batch, embedding, structural_rounds, &device);
+        let (input, mask) = encoder.forward_with_padding(
+            batch,
+            embedding,
+            structural_rounds,
+            &device,
+        );
 
-        self.forward_encoded_recurrent(input, iterations, mask.as_ref())
+        match mode {
+            ForwardMode::Baseline => {
+                let state = self.read_input(
+                    input,
+                    mask.as_ref(),
+                );
+
+                self.decode(self.reason(state, iterations))
+            }
+
+            ForwardMode::Recurrent => {
+                self.forward_encoded_recurrent(
+                    input,
+                    iterations,
+                    mask.as_ref(),
+                )
+            }
+        }
     }
 
     pub fn encode(&self, tokens: Tensor<2, Int>) -> Tensor<3> {

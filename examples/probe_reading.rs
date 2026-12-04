@@ -5,11 +5,18 @@ use clap::Parser;
 
 use formalm::dataset::logic::LogicSplit;
 use formalm::dataset::synthetic::SyntheticTask;
-use formalm::evaluation::{evaluate_with_mode, synthetic_layout};
+use formalm::evaluation::{
+    BatchForward, evaluate_batches, synthetic_layout,
+};
 use formalm::model::{FormaLMConfig, ForwardMode, TokenInput};
 
 pub mod common;
-use common::{InferenceArgs, JOINT_LOGIC_CHECKPOINT, load_checkpoint, probe_batches};
+use common::{
+    InferenceArgs,
+    JOINT_LOGIC_CHECKPOINT,
+    load_checkpoint_with_structure,
+    probe_batches,
+};
 
 #[derive(Parser)]
 struct Cli {
@@ -17,18 +24,30 @@ struct Cli {
     checkpoint: PathBuf,
     #[command(flatten)]
     inference: InferenceArgs,
+    /// Use IR input with the specified message-passing rounds.
+    #[arg(long)]
+    ir_rounds: Option<usize>,
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cli = Cli::parse();
     let device = cli.inference.backend.device();
-    let (model, tied_output) = load_checkpoint(
+    let token_input = if cli.ir_rounds.is_some() {
+        TokenInput::Flat
+    } else {
+        TokenInput::Layout
+    };
+
+    let (model, tied_output) = load_checkpoint_with_structure(
         &cli.checkpoint,
         &FormaLMConfig::default(),
-        TokenInput::Layout,
+        token_input,
         &cli.inference.tying,
         &device,
+        cli.ir_rounds.is_some(),
     )?;
+
+    println!("Structural rounds: {:?}", cli.ir_rounds);
     println!("Parameters: {}", model.num_params());
     println!("Tied output: {tied_output}");
 
@@ -68,25 +87,34 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     for (name, task) in tasks {
         let batches = probe_batches(task);
-
         let layout = synthetic_layout(task);
 
-        let baseline = evaluate_with_mode(
+        let input = |mode| match cli.ir_rounds {
+            Some(structural_rounds) => BatchForward::Ir {
+                structural_rounds,
+                mode,
+            },
+
+            None => BatchForward::Tokens {
+                layout: Some(&layout),
+                mode,
+            },
+        };
+
+        let baseline = evaluate_batches(
             &model,
             &batches,
-            Some(&layout),
+            input(ForwardMode::Baseline),
             2,
             &device,
-            ForwardMode::Baseline,
         );
 
-        let recurrent = evaluate_with_mode(
+        let recurrent = evaluate_batches(
             &model,
             &batches,
-            Some(&layout),
+            input(ForwardMode::Recurrent),
             2,
             &device,
-            ForwardMode::Recurrent,
         );
 
         println!(
