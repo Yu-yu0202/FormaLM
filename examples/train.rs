@@ -29,6 +29,8 @@ enum Experiment {
     JointLogicRecurrent,
     JointLogicTied,
     JointLogicSmoke,
+    JointLogicIr,
+    JointLogicIrSmoke,
 }
 
 #[derive(Parser)]
@@ -108,7 +110,7 @@ fn experiment_config(experiment: Experiment) -> TrainingConfig {
         }
 
         JointLogic | JointLogicBaseline | JointLogicRecurrent | JointLogicTied
-        | JointLogicSmoke => {
+        | JointLogicSmoke | JointLogicIr | JointLogicIrSmoke => {
             let recall = SyntheticTask::AssociativeRecall { pairs: 4 };
 
             let chase = SyntheticTask::PointerChasing {
@@ -132,13 +134,23 @@ fn experiment_config(experiment: Experiment) -> TrainingConfig {
             config.eval_interval = 300;
 
             config.forward_mode = match experiment {
-                JointLogicRecurrent | JointLogicTied => ForwardMode::Recurrent,
+                JointLogicRecurrent | JointLogicTied | JointLogicIr | JointLogicIrSmoke => {
+                    ForwardMode::Recurrent
+                }
+
                 _ => ForwardMode::Baseline,
             };
 
-            config.tied_output = experiment == JointLogicTied;
+            config.tied_output = matches!(
+                experiment,
+                JointLogicTied | JointLogicIr | JointLogicIrSmoke
+            );
 
-            if experiment == JointLogicSmoke {
+            if matches!(experiment, JointLogicIr | JointLogicIrSmoke) {
+                config.structural_rounds = Some(2);
+            }
+
+            if matches!(experiment, JointLogicSmoke | JointLogicIrSmoke) {
                 config.steps = 6;
                 config.batch_size = 4;
                 config.eval_interval = 1;

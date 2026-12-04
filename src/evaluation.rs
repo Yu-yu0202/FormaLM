@@ -4,9 +4,11 @@ use burn::module::Module;
 use burn::nn::loss::CrossEntropyLossConfig;
 use burn::tensor::{Device, Int, Tensor, TensorData};
 
+use crate::dataset::ir_adapter::batch_to_ir;
 use crate::dataset::synthetic::{Batch, SyntheticTask};
 use crate::encoder::InputSegment;
 use crate::model::{FormaLM, ForwardMode};
+use crate::structural_encoder::IrBatch;
 
 pub(crate) fn batch_to_tensors(batch: Batch, device: &Device) -> (Tensor<2, Int>, Tensor<1, Int>) {
     let Batch {
@@ -19,6 +21,52 @@ pub(crate) fn batch_to_tensors(batch: Batch, device: &Device) -> (Tensor<2, Int>
         Tensor::from_data(TensorData::new(tokens, [batch_size, seq_len]), device),
         Tensor::from_data(TensorData::new(targets, [batch_size]), device),
     )
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum BatchForward<'a> {
+    Tokens {
+        layout: Option<&'a [InputSegment]>,
+        mode: ForwardMode,
+    },
+
+    Ir {
+        structural_rounds: usize,
+    },
+}
+
+pub(crate) fn forward_batch(
+    model: &FormaLM,
+    batch: Batch,
+    input: BatchForward<'_>,
+    iterations: usize,
+    device: &Device,
+) -> (Tensor<2>, Tensor<1, Int>) {
+    match input {
+        BatchForward::Tokens { layout, mode } => {
+            let (tokens, targets) = batch_to_tensors(batch, device);
+
+            let logits = mode.forward(model, tokens, layout, iterations);
+
+            (logits, targets)
+        }
+
+        BatchForward::Ir { structural_rounds } => {
+            let graphs = batch_to_ir(&batch.tokens, batch.batch_size, batch.seq_len)
+                .expect("Failed to convert batch to IR");
+
+            let ir_batch = IrBatch::from_graphs(&graphs);
+
+            let targets = Tensor::<1, Int>::from_data(
+                TensorData::new(batch.targets, [batch.batch_size]),
+                device,
+            );
+
+            let logits = model.forward_ir(&ir_batch, structural_rounds, iterations);
+
+            (logits, targets)
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -71,10 +119,27 @@ pub fn evaluate_with_mode(
     device: &Device,
     mode: ForwardMode,
 ) -> Metrics {
+    evaluate_batches(
+        model,
+        batches,
+        BatchForward::Tokens { layout, mode },
+        iterations,
+        device,
+    )
+}
+
+pub fn evaluate_batches(
+    model: &FormaLM,
+    batches: &[Batch],
+    input: BatchForward<'_>,
+    iterations: usize,
+    device: &Device,
+) -> Metrics {
     assert!(!batches.is_empty());
 
     let device = device.clone().without_autodiff();
     let model = model.valid();
+
     let criterion = CrossEntropyLossConfig::new()
         .with_logits(true)
         .init(&device);
@@ -85,15 +150,17 @@ pub fn evaluate_with_mode(
 
     for batch in batches {
         let batch_size = batch.batch_size;
-        // TensorData takes ownership; the validation batches are kept for reuse.
-        let (tokens, targets) = batch_to_tensors(batch.clone(), &device);
-        let logits = mode.forward(&model, tokens, layout, iterations);
+
+        let (logits, targets) = forward_batch(&model, batch.clone(), input, iterations, &device);
+
         let loss: f32 = criterion
             .forward(logits.clone(), targets.clone())
             .into_scalar();
-        assert!(loss.is_finite(), "Non-finite evaluation loss");
+
+        assert!(loss.is_finite(), "Non-finite evaluation loss",);
 
         let predictions = logits.argmax(1).reshape([batch_size]);
+
         let correct: i64 = predictions.equal(targets).int().sum().into_scalar();
 
         total_loss += loss as f64 * batch_size as f64;
