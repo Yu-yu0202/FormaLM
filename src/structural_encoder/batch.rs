@@ -142,6 +142,12 @@ impl IrBatch {
     }
 
     fn push_content(&mut self, parent: usize, tokens: &[TokenId]) {
+        if let [token] = tokens {
+            self.token_ids[parent] = i64::from(token.0);
+            self.token_mask[parent] = 1.0;
+            return;
+        }
+
         for (position, &token) in tokens.iter().enumerate() {
             let child = self.push_node(CONTENT_KIND, Some(token));
 

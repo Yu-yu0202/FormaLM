@@ -31,6 +31,8 @@ enum Experiment {
     JointLogicSmoke,
     JointLogicIr,
     JointLogicIrSmoke,
+    RecallIr,
+    ChaseIr,
 }
 
 #[derive(Parser)]
@@ -156,6 +158,31 @@ fn experiment_config(experiment: Experiment) -> TrainingConfig {
                 config.eval_interval = 1;
                 config.eval_batches = 1;
             }
+        }
+
+        RecallIr | ChaseIr => {
+            let task = match experiment {
+                RecallIr => SyntheticTask::AssociativeRecall {
+                    pairs: 4,
+                },
+
+                ChaseIr => SyntheticTask::PointerChasing {
+                    nodes: 8,
+                    min_hops: 1,
+                    max_hops: 1,
+                },
+
+                _ => unreachable!(),
+            };
+
+            config.joint_tasks = vec![task];
+            config.eval_tasks = vec![task];
+
+            config.steps = 3000;
+            config.eval_interval = 300;
+            config.forward_mode = ForwardMode::Recurrent;
+            config.structural_rounds = Some(2);
+            config.tied_output = true;
         }
     }
 

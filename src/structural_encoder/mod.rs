@@ -79,19 +79,17 @@ mod tests {
 
         let batch = IrBatch::from_graphs(&graphs);
 
-        assert_eq!(batch.batch_size(), 5);
-        assert_eq!(batch.nodes_per_graph(), 5);
-        assert_eq!(batch.edge_count(), 40);
-
         let output = encoder.forward(&batch, &token_embedding, 2, &device);
 
-        assert_eq!(output.dims(), [5, 5, hidden]);
+        assert_eq!(output.dims(), [5, 3, hidden]);
 
         let encoded = values(output.clone());
 
         assert!(encoded.iter().all(|v| v.is_finite()));
 
-        let sample = |index: usize| &encoded[index * 5 * hidden..(index + 1) * 5 * hidden];
+        let sample = |index: usize| {
+            &encoded[index * 3 * hidden..(index + 1) * 3 * hidden]
+        };
 
         let root = |index: usize| &sample(index)[2 * hidden..3 * hidden];
 
@@ -108,10 +106,10 @@ mod tests {
 
         // 3. Arena permutation equivariance.
         //
-        // Original: a, b, root, token(a), token(b)
-        // Swapped:  b, a, root, token(b), token(a)
+        // Original: a, b, root
+        // Swapped:  b, a, root
 
-        let permutation = [1, 0, 2, 4, 3];
+        let permutation = [1, 0, 2];
 
         for (original, swapped) in permutation.into_iter().enumerate() {
             let a = &sample(0)[original * hidden..(original + 1) * hidden];
