@@ -8,9 +8,14 @@ use clap::Parser;
 
 use formalm::encoder::InputSegment;
 use formalm::model::{FormaLM, FormaLMConfig, ForwardMode, TokenInput};
+use formalm::dataset::ir_adapter::tokens_to_ir;
+use formalm::structural_encoder::IrBatch;
 
 pub mod common;
-use common::{Backend, JOINT_LOGIC_CHECKPOINT, TyingArgs, forward_mode, load_checkpoint};
+use common::{
+    Backend, JOINT_LOGIC_CHECKPOINT, TyingArgs,
+    forward_mode, load_checkpoint_with_structure,
+};
 
 #[derive(Parser)]
 struct Cli {
@@ -23,6 +28,9 @@ struct Cli {
     /// Re-read the input before each reasoning step.
     #[arg(long)]
     recurrent: bool,
+    /// Use IR input with the specified message-passing rounds.
+    #[arg(long)]
+    ir_rounds: Option<usize>,
 }
 
 fn parse_input(
@@ -127,15 +135,41 @@ fn predict(
     iterations: usize,
     device: &Device,
     mode: ForwardMode,
-) -> Vec<(i64, f32)> {
-    let seq_len = tokens.len();
+    ir_rounds: Option<usize>,
+) -> Result<Vec<(i64, f32)>, String> {
+    let logits = match ir_rounds {
+        Some(rounds) => {
+            let graph = tokens_to_ir(&tokens)
+                .map_err(|error| error.to_string())?;
 
-    let input = Tensor::<2, Int>::from_data(TensorData::new(tokens, [1, seq_len]), device);
+            let batch = IrBatch::from_graphs(&[graph]);
 
-    let logits = mode.forward(model, input, Some(layout), iterations);
+            model.forward_ir_with_mode(
+                &batch,
+                rounds,
+                iterations,
+                mode,
+            )
+        }
+
+        None => {
+            let seq_len = tokens.len();
+
+            let input = Tensor::<2, Int>::from_data(
+                TensorData::new(tokens, [1, seq_len]),
+                device,
+            );
+
+            mode.forward(
+                model,
+                input,
+                Some(layout),
+                iterations,
+            )
+        }
+    };
 
     let probabilities = softmax(logits, 1).to_data();
-
     let probabilities = probabilities.as_slice::<f32>().unwrap();
 
     let mut predictions: Vec<_> = probabilities
@@ -145,11 +179,13 @@ fn predict(
         .map(|(id, probability)| (id as i64, probability))
         .collect();
 
-    predictions.sort_unstable_by(|a, b| b.1.total_cmp(&a.1));
+    predictions.sort_unstable_by(
+        |a, b| b.1.total_cmp(&a.1),
+    );
 
     predictions.truncate(5);
 
-    predictions
+    Ok(predictions)
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -158,13 +194,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mode = forward_mode(cli.recurrent);
     let config = FormaLMConfig::default();
 
-    let (model, tied_output) = load_checkpoint(
+    let token_input = if cli.ir_rounds.is_some() {
+        TokenInput::Flat
+    } else {
+        TokenInput::Layout
+    };
+
+    let (model, tied_output) = load_checkpoint_with_structure(
         &cli.checkpoint,
         &config,
-        TokenInput::Layout,
+        token_input,
         &cli.tying,
         &device,
+        cli.ir_rounds.is_some(),
     )?;
+
+    println!("Structural rounds: {:?}", cli.ir_rounds);
 
     let mut iterations = 2;
 
@@ -233,7 +278,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         };
 
-        let predictions = predict(&model, tokens, &layout, iterations, &device, mode);
+        let predictions = match predict(
+            &model,
+            tokens,
+            &layout,
+            iterations,
+            &device,
+            mode,
+            cli.ir_rounds,
+        ) {
+            Ok(predictions) => predictions,
+            Err(error) => {
+                println!("Error: {error}");
+                continue;
+            }
+        };
 
         let (id, _) = predictions[0];
 
