@@ -53,15 +53,15 @@ TRAIN_SEED=42 cargo run --release --example train -- cpu smoke
 cargo run --release --example probe -- checkpoints/recall-structured.bpk
 cargo run --release --example probe_chase -- checkpoints/chase-4hops.bpk 8
 cargo run --release --example probe_composition -- \
-    checkpoints/joint-logic-tied-cuda-s18000-k2.bpk --recurrent
+    checkpoints/joint-logic-tied.bpk --recurrent
 
 # ベースラインと再参照を同じ入力で比較
 cargo run --release --example probe_reading -- \
-    checkpoints/joint-logic-tied-cuda-s18000-k2.bpk --backend cpu
+    checkpoints/joint-logic-tied.bpk --backend cpu
 
 # 対話推論: interactive [checkpoint] [backend]
 cargo run --release --example interactive -- \
-    checkpoints/joint-logic-tied-cuda-s18000-k2.bpk cpu --recurrent
+    checkpoints/joint-logic-tied.bpk cpu --recurrent
 ```
 
 各コマンドは `--help` に対応します。`train` は従来どおり `TRAIN_SEED` 未指定時にランダムな学習 seed を選び、設定を表示します。再現するには `TRAIN_SEED` または `--train-seed` を指定してください。Probe の seed と評価条件は各実験で固定されています。

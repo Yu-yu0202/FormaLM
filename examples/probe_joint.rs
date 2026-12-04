@@ -10,7 +10,7 @@ use common::{InferenceArgs, forward_mode, load_checkpoint, probe_batches};
 
 #[derive(Parser)]
 struct Cli {
-    #[arg(default_value = "checkpoints/joint-cuda-s10000-k2.bpk")]
+    #[arg(default_value = "checkpoints/joint-cuda-warmstart.bpk")]
     checkpoint: PathBuf,
     #[command(flatten)]
     inference: InferenceArgs,

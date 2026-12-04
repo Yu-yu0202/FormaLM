@@ -10,7 +10,7 @@ use formalm::dataset::synthetic::{Batch, SyntheticTask};
 use formalm::model::{FormaLM, FormaLMConfig, ForwardMode, ModelOptions, TokenInput};
 use rand::{SeedableRng, rngs::StdRng};
 
-pub const JOINT_LOGIC_CHECKPOINT: &str = "checkpoints/joint-logic-cuda-s18000-k2.bpk";
+pub const JOINT_LOGIC_CHECKPOINT: &str = "checkpoints/joint-logic-warmstart.bpk";
 pub const PROBE_SEED: u64 = 44;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
