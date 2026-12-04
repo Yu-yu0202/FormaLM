@@ -8,11 +8,7 @@ pub struct LatentWorkspace {
 }
 
 impl LatentWorkspace {
-    pub fn new(
-        num_slots: usize,
-        hidden_dim: usize,
-        device: &Device,
-    ) -> Self {
+    pub fn new(num_slots: usize, hidden_dim: usize, device: &Device) -> Self {
         assert!(num_slots > 0 && hidden_dim > 0);
 
         Self {
@@ -20,7 +16,7 @@ impl LatentWorkspace {
                 mean: 0.0,
                 std: 0.02,
             }
-                .init([num_slots, hidden_dim], device),
+            .init([num_slots, hidden_dim], device),
         }
     }
 
@@ -84,10 +80,7 @@ mod tests {
         }
 
         // Optimizer
-        let grads = GradientsParams::from_grads(
-            grads,
-            &workspace,
-        );
+        let grads = GradientsParams::from_grads(grads, &workspace);
 
         let mut optimizer = SgdConfig::new().init();
         let workspace = optimizer.step(0.1, workspace, grads);

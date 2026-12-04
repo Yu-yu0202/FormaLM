@@ -1,32 +1,56 @@
-use std::{env, fs};
+use std::fs;
+use std::num::NonZeroUsize;
 
 use burn::module::Module;
-use burn::tensor::Device;
+use clap::{Parser, ValueEnum};
 
+use formalm::dataset::logic::LogicSplit;
 use formalm::dataset::synthetic::SyntheticTask;
+use formalm::model::ForwardMode;
 use formalm::training::{TrainingConfig, train};
 
-fn main() {
-    let args: Vec<String> = env::args().skip(1).collect();
+pub mod common;
+use common::Backend;
 
-    let backend = args.first()
-        .map(String::as_str)
-        .unwrap_or("cuda");
+#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum Experiment {
+    Smoke,
+    Overfit,
+    Recall,
+    Chase,
+    RecallStructured,
+    ChaseSingle,
+    ChaseMulti,
+    ChaseStructured,
+    ChaseDouble,
+    ChaseTriple,
+    JointLogic,
+    JointLogicBaseline,
+    JointLogicRecurrent,
+    JointLogicTied,
+    JointLogicSmoke,
+}
 
-    let experiment = args.get(1)
-        .map(String::as_str)
-        .unwrap_or("recall");
+#[derive(Parser)]
+struct Cli {
+    #[arg(value_enum, default_value_t = Backend::Cuda)]
+    backend: Backend,
+    #[arg(value_enum, default_value = "recall")]
+    experiment: Experiment,
+    steps: Option<NonZeroUsize>,
+    iterations: Option<usize>,
+    init_checkpoint: Option<String>,
+    /// Synthetic training seed (random if omitted).
+    #[arg(long, env = "TRAIN_SEED")]
+    train_seed: Option<u64>,
+}
 
-    let device = match backend {
-        "cpu" => Device::flex(),
-        "cuda" => Device::cuda(0),
-        _ => panic!("Unknown backend: {backend}"),
-    };
-
+fn experiment_config(experiment: Experiment) -> TrainingConfig {
+    use Experiment::*;
     let mut config = TrainingConfig::default();
 
     match experiment {
-        "smoke" => {
+        Smoke => {
             config.model.hidden_dim = 16;
             config.model.num_heads = 2;
             config.model.num_slots = 4;
@@ -39,7 +63,7 @@ fn main() {
             config.eval_batches = 1;
         }
 
-        "overfit" => {
+        Overfit => {
             config.overfit = true;
             config.batch_size = 8;
             config.steps = 300;
@@ -48,13 +72,9 @@ fn main() {
             config.eval_interval = 50;
         }
 
-        "recall" => {
-            config.task = SyntheticTask::AssociativeRecall {
-                pairs: 4,
-            };
-        }
+        Recall => {}
 
-        "chase" => {
+        Chase => {
             config.task = SyntheticTask::PointerChasing {
                 nodes: 16,
                 min_hops: 1,
@@ -64,123 +84,102 @@ fn main() {
             config.steps = 3000;
         }
 
-        "recall-structured" => {
-            config.task = SyntheticTask::AssociativeRecall {
-                pairs: 4,
-            };
-
+        RecallStructured => {
             config.structured_pairs = true;
         }
 
-        "chase-single" => {
+        ChaseSingle | ChaseDouble | ChaseTriple | ChaseMulti | ChaseStructured => {
+            let (nodes, max_hops, steps) = match experiment {
+                ChaseSingle => (8, 1, 5000),
+                ChaseDouble => (8, 2, 5000),
+                ChaseTriple => (8, 3, 5000),
+                ChaseMulti => (8, 4, 10000),
+                ChaseStructured => (16, 4, 10000),
+                _ => unreachable!(),
+            };
             config.task = SyntheticTask::PointerChasing {
+                nodes,
+                min_hops: 1,
+                max_hops,
+            };
+
+            config.structured_pairs = true;
+            config.steps = steps;
+        }
+
+        JointLogic | JointLogicBaseline | JointLogicRecurrent | JointLogicTied
+        | JointLogicSmoke => {
+            let recall = SyntheticTask::AssociativeRecall { pairs: 4 };
+
+            let chase = SyntheticTask::PointerChasing {
                 nodes: 8,
                 min_hops: 1,
                 max_hops: 1,
             };
 
-            config.structured_pairs = true;
-            config.steps = 5000;
-        }
+            config.joint_tasks = vec![recall, chase];
 
-        "chase-multi" => {
-            config.task = SyntheticTask::PointerChasing {
-                nodes: 8,
-                min_hops: 1,
-                max_hops: 4,
+            config
+                .joint_tasks
+                .extend((2..=5).map(|operands| SyntheticTask::LogicExpression {
+                    operands,
+                    split: LogicSplit::Train,
+                }));
+
+            config.eval_tasks = config.joint_tasks.clone();
+
+            config.steps = 18000;
+            config.eval_interval = 300;
+
+            config.forward_mode = match experiment {
+                JointLogicRecurrent | JointLogicTied => ForwardMode::Recurrent,
+                _ => ForwardMode::Baseline,
             };
 
-            config.structured_pairs = true;
-            config.steps = 10000;
-        }
+            config.tied_output = experiment == JointLogicTied;
 
-        "chase-structured" => {
-            config.task = SyntheticTask::PointerChasing {
-                nodes: 16,
-                min_hops: 1,
-                max_hops: 4,
-            };
-
-            config.structured_pairs = true;
-            config.steps = 10000;
-        }
-
-        "chase-double" => {
-            config.task = SyntheticTask::PointerChasing {
-                nodes: 8,
-                min_hops: 1,
-                max_hops: 2,
-            };
-
-            config.structured_pairs = true;
-            config.steps = 5000;
-        }
-
-        "chase-triple" => {
-            config.task = SyntheticTask::PointerChasing {
-                nodes: 8,
-                min_hops: 1,
-                max_hops: 3,
-            };
-
-            config.structured_pairs = true;
-            config.steps = 5000;
-        }
-
-        "joint" | "joint-smoke" => {
-            config.joint_tasks = vec![
-                SyntheticTask::AssociativeRecall {
-                    pairs: 4,
-                },
-                SyntheticTask::PointerChasing {
-                    nodes: 8,
-                    min_hops: 1,
-                    max_hops: 1,
-                },
-            ];
-
-            config.steps = 10000;
-
-            if experiment == "joint-smoke" {
-                config.steps = 4;
+            if experiment == JointLogicSmoke {
+                config.steps = 6;
                 config.batch_size = 4;
                 config.eval_interval = 1;
                 config.eval_batches = 1;
             }
         }
-
-        _ => panic!("Unknown experiment: {experiment}"),
     }
 
-    if let Some(steps) = args.get(2) {
-        config.steps = steps.parse().expect("Invalid steps");
-    }
+    config
+}
 
-    if let Some(iterations) = args.get(3) {
-        config.iterations = iterations.parse()
-            .expect("Invalid iterations");
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let cli = Cli::parse();
+    let backend = cli.backend;
+    let device = backend.device();
+    let experiment = cli.experiment.to_possible_value().unwrap();
+    let experiment = experiment.get_name();
+    let mut config = experiment_config(cli.experiment);
+    if let Some(steps) = cli.steps {
+        config.steps = steps.get();
     }
-
-    config.init_checkpoint = args.get(4).cloned();
-    config.train_seed = env::var("TRAIN_SEED")
-        .ok()
-        .map(|s| s.parse::<u64>().expect("Invalid TRAIN_SEED"))
-        .unwrap_or_else(rand::random::<u64>);
+    if let Some(iterations) = cli.iterations {
+        config.iterations = iterations;
+    }
+    config.init_checkpoint = cli.init_checkpoint;
+    config.train_seed = cli.train_seed.unwrap_or_else(rand::random::<u64>);
 
     println!("Backend: {backend}");
     println!("Config: {config:#?}");
 
     let model = train(&config, &device);
 
-    fs::create_dir_all("checkpoints").unwrap();
+    fs::create_dir_all("checkpoints")?;
 
     let path = format!(
         "checkpoints/{experiment}-{backend}-s{}-k{}.bpk",
-        config.steps,
-        config.iterations,
+        config.steps, config.iterations,
     );
 
-    model.save_file(&path).expect("Failed to save model");
+    model.save_file(&path)?;
 
     println!("Saved model: {path}");
+    Ok(())
 }

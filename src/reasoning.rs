@@ -20,22 +20,13 @@ impl ReasoningBlock {
         intermediate_dim: usize,
         device: &Device,
     ) -> Self {
-        let norm = RmsNormConfig::new(hidden_dim)
-            .with_epsilon(1e-5);
+        let norm = RmsNormConfig::new(hidden_dim).with_epsilon(1e-5);
 
         Self {
             attention_norm: norm.init(device),
-            attention: MultiHeadAttention::new(
-                hidden_dim,
-                num_heads,
-                device,
-            ),
+            attention: MultiHeadAttention::new(hidden_dim, num_heads, device),
             ffn_norm: norm.init(device),
-            ffn: SwiGluFfn::new(
-                hidden_dim,
-                intermediate_dim,
-                device,
-            ),
+            ffn: SwiGluFfn::new(hidden_dim, intermediate_dim, device),
         }
     }
 
@@ -66,18 +57,8 @@ impl RecurrentReasoningCore {
         device: &Device,
     ) -> Self {
         Self {
-            first: ReasoningBlock::new(
-                hidden_dim,
-                num_heads,
-                intermediate_dim,
-                device,
-            ),
-            second: ReasoningBlock::new(
-                hidden_dim,
-                num_heads,
-                intermediate_dim,
-                device,
-            ),
+            first: ReasoningBlock::new(hidden_dim, num_heads, intermediate_dim, device),
+            second: ReasoningBlock::new(hidden_dim, num_heads, intermediate_dim, device),
         }
     }
 
@@ -86,11 +67,7 @@ impl RecurrentReasoningCore {
         self.second.forward(state)
     }
 
-    pub fn forward(
-        &self,
-        mut state: Tensor<3>,
-        iterations: usize,
-    ) -> Tensor<3> {
+    pub fn forward(&self, mut state: Tensor<3>, iterations: usize) -> Tensor<3> {
         for _ in 0..iterations {
             state = self.step(state);
         }
@@ -156,7 +133,9 @@ mod tests {
         assert!(once_values.iter().all(|v| v.is_finite()));
 
         assert!(
-            initial_values.iter().zip(&once_values)
+            initial_values
+                .iter()
+                .zip(&once_values)
                 .any(|(a, b)| (a - b).abs() > 1e-5)
         );
 
@@ -173,7 +152,9 @@ mod tests {
         assert_close(&twice_values, &values(sequential));
 
         assert!(
-            once_values.iter().zip(&twice_values)
+            once_values
+                .iter()
+                .zip(&twice_values)
                 .any(|(a, b)| (a - b).abs() > 1e-5)
         );
 
@@ -181,20 +162,11 @@ mod tests {
         let token_encoder = TokenEncoder::new(16, 8, 8, &device);
         let input_encoder = InputEncoder::new(8, 2, &device);
 
-        let tokens = Tensor::<2, Int>::from_data(
-            [
-                [1, 2, 3],
-                [4, 5, 6],
-            ],
-            &device,
-        );
+        let tokens = Tensor::<2, Int>::from_data([[1, 2, 3], [4, 5, 6]], &device);
 
         let input = token_encoder.forward(tokens);
 
-        let encoded = input_encoder.forward(
-            input,
-            workspace.initialize(2),
-        );
+        let encoded = input_encoder.forward(input, workspace.initialize(2));
 
         let output = core.forward(encoded, 4);
 
@@ -206,13 +178,9 @@ mod tests {
         let grads = loss.backward();
 
         for block in [&core.first, &core.second] {
-            assert_valid_gradient(
-                block.attention_norm.gamma.grad(&grads).unwrap(),
-            );
+            assert_valid_gradient(block.attention_norm.gamma.grad(&grads).unwrap());
 
-            assert_valid_gradient(
-                block.ffn_norm.gamma.grad(&grads).unwrap(),
-            );
+            assert_valid_gradient(block.ffn_norm.gamma.grad(&grads).unwrap());
         }
 
         // Verify that gradients reach the initial workspace.
@@ -227,10 +195,7 @@ mod tests {
 
         assert!(after.iter().all(|v| v.is_finite()));
 
-        assert!(
-            before.iter().zip(&after)
-                .any(|(a, b)| (a - b).abs() > 1e-7)
-        );
+        assert!(before.iter().zip(&after).any(|(a, b)| (a - b).abs() > 1e-7));
     }
 
     #[test]

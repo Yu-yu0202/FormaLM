@@ -1,8 +1,8 @@
 use burn::module::Module;
 use burn::nn::{Linear, LinearConfig};
-use burn::tensor::{Device, Tensor};
+use burn::tensor::{Bool, Device, Tensor};
 
-use super::scaled_dot_product_attention;
+use super::scaled_dot_product_attention_masked;
 
 #[derive(Module, Debug)]
 pub struct MultiHeadAttention {
@@ -15,16 +15,11 @@ pub struct MultiHeadAttention {
 }
 
 impl MultiHeadAttention {
-    pub fn new(
-        hidden_dim: usize,
-        num_heads: usize,
-        device: &Device,
-    ) -> Self {
+    pub fn new(hidden_dim: usize, num_heads: usize, device: &Device) -> Self {
         assert!(hidden_dim > 0 && num_heads > 0);
         assert_eq!(hidden_dim % num_heads, 0);
 
-        let projection = LinearConfig::new(hidden_dim, hidden_dim)
-            .with_bias(false);
+        let projection = LinearConfig::new(hidden_dim, hidden_dim).with_bias(false);
 
         Self {
             query: projection.init(device),
@@ -52,17 +47,24 @@ impl MultiHeadAttention {
             .reshape([batch, seq_len, heads * head_dim])
     }
 
-    pub fn forward(
+    pub fn forward(&self, query: Tensor<3>, key: Tensor<3>, value: Tensor<3>) -> Tensor<3> {
+        self.forward_with_mask(query, key, value, None)
+    }
+
+    pub fn forward_with_mask(
         &self,
         query: Tensor<3>,
         key: Tensor<3>,
         value: Tensor<3>,
+        padding_mask: Option<&Tensor<2, Bool>>,
     ) -> Tensor<3> {
         let q = self.split_heads(self.query.forward(query));
+
         let k = self.split_heads(self.key.forward(key));
+
         let v = self.split_heads(self.value.forward(value));
 
-        let attended = scaled_dot_product_attention(q, k, v);
+        let attended = scaled_dot_product_attention_masked(q, k, v, padding_mask);
 
         self.output.forward(self.merge_heads(attended))
     }
@@ -88,15 +90,9 @@ mod tests {
             ],
             &device,
         )
-            .reshape([1, 3, 4]);
+        .reshape([1, 3, 4]);
 
-        let kv = Tensor::<2>::from_floats(
-            [
-                [0.1, 0.2, 0.3, 0.4],
-                [0.5, 0.6, 0.7, 0.8],
-            ],
-            &device,
-        )
+        let kv = Tensor::<2>::from_floats([[0.1, 0.2, 0.3, 0.4], [0.5, 0.6, 0.7, 0.8]], &device)
             .reshape([1, 2, 4]);
 
         // Self-Attention
@@ -111,12 +107,7 @@ mod tests {
         let loss = output.square().mean();
         let grads = loss.backward();
 
-        for projection in [
-            &model.query,
-            &model.key,
-            &model.value,
-            &model.output,
-        ] {
+        for projection in [&model.query, &model.key, &model.value, &model.output] {
             let grad = projection
                 .weight
                 .grad(&grads)

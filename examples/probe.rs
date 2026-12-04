@@ -1,31 +1,47 @@
 use std::collections::HashSet;
+use std::path::PathBuf;
 
-use burn::module::Module;
-use burn::tensor::{Device, Int, Tensor};
+use burn::tensor::{Int, Tensor};
+use clap::Parser;
 
 use rand::{SeedableRng, rngs::StdRng};
 
 use formalm::dataset::synthetic::SyntheticTask;
-use formalm::model::{FormaLM, FormaLMConfig};
+use formalm::model::{FormaLMConfig, TokenInput};
 
-fn main() {
-    let device = Device::cuda(0);
+pub mod common;
+use common::{InferenceArgs, PROBE_SEED, load_checkpoint};
 
-    let config = FormaLMConfig::default();
+#[derive(Parser)]
+struct Cli {
+    /// Recall checkpoint (defaults to the historical structured Recall checkpoint).
+    checkpoint: Option<PathBuf>,
+    #[command(flatten)]
+    inference: InferenceArgs,
+}
 
-    let model = FormaLM::new(&config, &device)
-        .with_structured_recall(&config, &device)
-        .try_load_file(
-            "checkpoints/recall-structured-cuda-s5000-k2.bpk",
-        )
-        .unwrap()
-        .valid();
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let cli = Cli::parse();
+    let checkpoint = cli.checkpoint.unwrap_or_else(|| {
+        let historical = PathBuf::from("checkpoints/recall-structured-cuda-s5000-k2.bpk");
+        if historical.exists() {
+            historical
+        } else {
+            PathBuf::from("checkpoints/recall-structured.bpk")
+        }
+    });
+    let device = cli.inference.backend.device();
+    let (model, _) = load_checkpoint(
+        &checkpoint,
+        &FormaLMConfig::default(),
+        TokenInput::LegacyRecall,
+        &cli.inference.tying,
+        &device,
+    )?;
 
-    let task = SyntheticTask::AssociativeRecall {
-        pairs: 4,
-    };
+    let task = SyntheticTask::AssociativeRecall { pairs: 4 };
 
-    let mut rng = StdRng::seed_from_u64(44);
+    let mut rng = StdRng::seed_from_u64(PROBE_SEED);
 
     let mut correct = 0;
     let mut in_candidates = 0;
@@ -52,24 +68,19 @@ fn main() {
                 sample.tokens[8],
             ];
 
-            if values.iter().collect::<HashSet<_>>().len() == 4 {
+            if values.into_iter().collect::<HashSet<_>>().len() == 4 {
                 break (sample, keys, values);
             }
         };
 
-        let queries: [[i64; 11]; 4] =
-            std::array::from_fn(|i| {
-                let mut tokens: [i64; 11] =
-                    sample.tokens.clone().try_into().unwrap();
+        let queries: [[i64; 11]; 4] = std::array::from_fn(|i| {
+            let mut tokens: [i64; 11] = sample.tokens.as_slice().try_into().unwrap();
 
-                tokens[10] = keys[i];
-                tokens
-            });
+            tokens[10] = keys[i];
+            tokens
+        });
 
-        let input = Tensor::<2, Int>::from_data(
-            queries,
-            &device,
-        );
+        let input = Tensor::<2, Int>::from_data(queries, &device);
 
         let predictions = model
             .forward(input, 2)
@@ -77,14 +88,13 @@ fn main() {
             .try_to_vec_as::<i64>()
             .unwrap();
 
-        correct += predictions.iter()
+        correct += predictions
+            .iter()
             .zip(values)
             .filter(|(p, v)| **p == *v)
             .count();
 
-        in_candidates += predictions.iter()
-            .filter(|p| values.contains(p))
-            .count();
+        in_candidates += predictions.iter().filter(|p| values.contains(p)).count();
 
         if predictions.iter().all(|&p| p == predictions[0]) {
             invariant += 1;
@@ -95,9 +105,7 @@ fn main() {
         }
 
         if case < 10 {
-            println!(
-                "expected={values:?} predicted={predictions:?}"
-            );
+            println!("expected={values:?} predicted={predictions:?}");
         }
     }
 
@@ -120,4 +128,5 @@ fn main() {
         "Perfect recall: {:.2}%",
         perfect as f64 / CASES as f64 * 100.0
     );
+    Ok(())
 }

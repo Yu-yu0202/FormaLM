@@ -1,22 +1,35 @@
-use burn::module::Module;
-use burn::tensor::Device;
-use rand::{SeedableRng, rngs::StdRng};
+use clap::Parser;
+use std::path::PathBuf;
 
 use formalm::dataset::synthetic::SyntheticTask;
-use formalm::model::{FormaLM, FormaLMConfig};
-use formalm::training::{
-    evaluate_with_layout, synthetic_layout,
-};
+use formalm::evaluation::{evaluate_with_mode, synthetic_layout};
+use formalm::model::{FormaLMConfig, TokenInput};
 
-fn main() {
-    let device = Device::cuda(0);
-    let config = FormaLMConfig::default();
+pub mod common;
+use common::{InferenceArgs, forward_mode, load_checkpoint, probe_batches};
 
-    let model = FormaLM::new(&config, &device)
-        .with_structured_input(&config, &device)
-        .try_load_file("checkpoints/joint-cuda-s10000-k2.bpk")
-        .unwrap()
-        .valid();
+#[derive(Parser)]
+struct Cli {
+    #[arg(default_value = "checkpoints/joint-cuda-s10000-k2.bpk")]
+    checkpoint: PathBuf,
+    #[command(flatten)]
+    inference: InferenceArgs,
+    /// Re-read the input before each reasoning step.
+    #[arg(long)]
+    recurrent: bool,
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let cli = Cli::parse();
+    let device = cli.inference.backend.device();
+    let mode = forward_mode(cli.recurrent);
+    let (model, _) = load_checkpoint(
+        &cli.checkpoint,
+        &FormaLMConfig::default(),
+        TokenInput::Layout,
+        &cli.inference.tying,
+        &device,
+    )?;
 
     println!("{:>5} {:>12} {:>12}", "Size", "Recall", "Chase");
 
@@ -24,9 +37,7 @@ fn main() {
         print!("{size:>5}");
 
         let tasks = [
-            SyntheticTask::AssociativeRecall {
-                pairs: size,
-            },
+            SyntheticTask::AssociativeRecall { pairs: size },
             SyntheticTask::PointerChasing {
                 nodes: size,
                 min_hops: 1,
@@ -35,25 +46,16 @@ fn main() {
         ];
 
         for task in tasks {
-            let mut rng = StdRng::seed_from_u64(44);
-
-            let batches: Vec<_> = (0..32)
-                .map(|_| task.batch(32, &mut rng))
-                .collect();
+            let batches = probe_batches(task);
 
             let layout = synthetic_layout(task);
 
-            let metrics = evaluate_with_layout(
-                &model,
-                &batches,
-                Some(&layout),
-                2,
-                &device,
-            );
+            let metrics = evaluate_with_mode(&model, &batches, Some(&layout), 2, &device, mode);
 
             print!("{:>11.2}%", metrics.accuracy * 100.0);
         }
 
         println!();
     }
+    Ok(())
 }

@@ -9,11 +9,7 @@ pub struct SwiGluFfn {
 }
 
 impl SwiGluFfn {
-    pub fn new(
-        hidden_dim: usize,
-        intermediate_dim: usize,
-        device: &Device,
-    ) -> Self {
+    pub fn new(hidden_dim: usize, intermediate_dim: usize, device: &Device) -> Self {
         assert!(hidden_dim > 0 && intermediate_dim > 0);
 
         Self {
@@ -26,10 +22,7 @@ impl SwiGluFfn {
         }
     }
 
-    pub fn forward<const D: usize>(
-        &self,
-        input: Tensor<D>,
-    ) -> Tensor<D> {
+    pub fn forward<const D: usize>(&self, input: Tensor<D>) -> Tensor<D> {
         self.down.forward(self.swiglu.forward(input))
     }
 }
@@ -39,10 +32,7 @@ mod tests {
     use super::*;
     use burn::nn::{Initializer, RmsNormConfig};
 
-    fn assert_close<const D: usize>(
-        tensor: Tensor<D>,
-        expected: &[f32],
-    ) {
+    fn assert_close<const D: usize>(tensor: Tensor<D>, expected: &[f32]) {
         let data = tensor.to_data();
         let values = data.as_slice::<f32>().unwrap();
 
@@ -67,14 +57,9 @@ mod tests {
     fn check_rms_norm(device: Device) {
         let device = device.autodiff();
 
-        let norm = RmsNormConfig::new(2)
-            .with_epsilon(1e-5)
-            .init(&device);
+        let norm = RmsNormConfig::new(2).with_epsilon(1e-5).init(&device);
 
-        let input = Tensor::<2>::from_floats(
-            [[1.0, 2.0], [0.0, 0.0]],
-            &device,
-        )
+        let input = Tensor::<2>::from_floats([[1.0, 2.0], [0.0, 0.0]], &device)
             .reshape([1, 2, 2])
             .require_grad();
 
@@ -82,20 +67,13 @@ mod tests {
 
         assert_eq!(output.dims(), [1, 2, 2]);
 
-        assert_close(
-            output.clone(),
-            &[0.63245427, 1.2649086, 0.0, 0.0],
-        );
+        assert_close(output.clone(), &[0.632_454_3, 1.2649086, 0.0, 0.0]);
 
         let grads = output.sum().backward();
 
-        assert_valid_gradient(
-            norm.gamma.grad(&grads).unwrap(),
-        );
+        assert_valid_gradient(norm.gamma.grad(&grads).unwrap());
 
-        assert_valid_gradient(
-            input.grad(&grads).unwrap(),
-        );
+        assert_valid_gradient(input.grad(&grads).unwrap());
     }
 
     fn check_swiglu_ffn(device: Device) {
@@ -113,10 +91,7 @@ mod tests {
                 .init(&device),
         };
 
-        let input = Tensor::<2>::from_floats(
-            [[1.0, 0.0], [1.0, 1.0]],
-            &device,
-        )
+        let input = Tensor::<2>::from_floats([[1.0, 0.0], [1.0, 1.0]], &device)
             .reshape([1, 2, 2])
             .require_grad();
 
@@ -136,14 +111,10 @@ mod tests {
             &model.swiglu.linear_outer,
             &model.down,
         ] {
-            assert_valid_gradient(
-                projection.weight.grad(&grads).unwrap(),
-            );
+            assert_valid_gradient(projection.weight.grad(&grads).unwrap());
         }
 
-        assert_valid_gradient(
-            input.grad(&grads).unwrap(),
-        );
+        assert_valid_gradient(input.grad(&grads).unwrap());
     }
 
     #[test]

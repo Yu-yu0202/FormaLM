@@ -12,38 +12,30 @@ pub struct OutputDecoder {
     state_norm: RmsNorm,
     attention: MultiHeadAttention,
     output_norm: RmsNorm,
-    head: Linear,
+    head: Option<Linear>,
 }
 
 impl OutputDecoder {
-    pub fn new(
-        hidden_dim: usize,
-        num_heads: usize,
-        vocab_size: usize,
-        device: &Device,
-    ) -> Self {
+    pub fn new(hidden_dim: usize, num_heads: usize, vocab_size: usize, device: &Device) -> Self {
         assert!(vocab_size > 0);
 
-        let norm = RmsNormConfig::new(hidden_dim)
-            .with_epsilon(1e-5);
+        let norm = RmsNormConfig::new(hidden_dim).with_epsilon(1e-5);
 
         Self {
             readout: LatentWorkspace::new(1, hidden_dim, device),
             query_norm: norm.init(device),
             state_norm: norm.init(device),
-            attention: MultiHeadAttention::new(
-                hidden_dim,
-                num_heads,
-                device,
-            ),
+            attention: MultiHeadAttention::new(hidden_dim, num_heads, device),
             output_norm: norm.init(device),
-            head: LinearConfig::new(hidden_dim, vocab_size)
-                .with_bias(false)
-                .init(device),
+            head: Some(
+                LinearConfig::new(hidden_dim, vocab_size)
+                    .with_bias(false)
+                    .init(device),
+            ),
         }
     }
 
-    pub fn forward(&self, state: Tensor<3>) -> Tensor<2> {
+    fn readout_features(&self, state: Tensor<3>) -> Tensor<2> {
         let [batch, slots, hidden] = state.dims();
 
         assert!(batch > 0 && slots > 0);
@@ -53,16 +45,37 @@ impl OutputDecoder {
 
         let kv = self.state_norm.forward(state);
 
-        let output = self.attention.forward(
-            query,
-            kv.clone(),
-            kv,
-        );
+        let output = self.attention.forward(query, kv.clone(), kv);
 
         let output = self.output_norm.forward(output);
-        let output = output.reshape([batch, hidden]);
 
-        self.head.forward(output)
+        output.reshape([batch, hidden])
+    }
+
+    pub fn forward(&self, state: Tensor<3>) -> Tensor<2> {
+        let output = self.readout_features(state);
+
+        self.head
+            .as_ref()
+            .expect("Independent output head is not initialized")
+            .forward(output)
+    }
+
+    pub(crate) fn forward_tied(&self, state: Tensor<3>, embedding: Tensor<2>) -> Tensor<2> {
+        assert!(self.is_tied());
+
+        let output = self.readout_features(state);
+
+        output.matmul(embedding.transpose())
+    }
+
+    pub(crate) fn with_tied_output(mut self) -> Self {
+        self.head = None;
+        self
+    }
+
+    pub(crate) fn is_tied(&self) -> bool {
+        self.head.is_none()
     }
 }
 
@@ -83,12 +96,7 @@ mod tests {
         let device = device.autodiff();
         let decoder = OutputDecoder::new(8, 2, 16, &device);
 
-        let state = Tensor::<3>::random(
-            [2, 4, 8],
-            Distribution::Default,
-            &device,
-        )
-            .require_grad();
+        let state = Tensor::<3>::random([2, 4, 8], Distribution::Default, &device).require_grad();
 
         let logits = decoder.forward(state.clone());
 
@@ -101,17 +109,11 @@ mod tests {
 
         let grads = logits.square().mean().backward();
 
-        assert_valid_gradient(
-            decoder.head.weight.grad(&grads).unwrap(),
-        );
+        assert_valid_gradient(decoder.head.as_ref().unwrap().weight.grad(&grads).unwrap());
 
-        assert_valid_gradient(
-            decoder.query_norm.gamma.grad(&grads).unwrap(),
-        );
+        assert_valid_gradient(decoder.query_norm.gamma.grad(&grads).unwrap());
 
-        assert_valid_gradient(
-            state.grad(&grads).unwrap(),
-        );
+        assert_valid_gradient(state.grad(&grads).unwrap());
     }
 
     #[test]
