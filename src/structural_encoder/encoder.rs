@@ -1,5 +1,5 @@
 use burn::module::Module;
-use burn::nn::{Embedding, EmbeddingConfig, Linear, LinearConfig, RmsNorm, RmsNormConfig};
+use burn::nn::{Embedding, EmbeddingConfig, Initializer, Linear, LinearConfig, RmsNorm, RmsNormConfig};
 use burn::tensor::{Bool, Device, IndexingUpdateOp, Int, Tensor, TensorData, activation::silu};
 
 use super::batch::{IrBatch, KIND_COUNT, ROLE_COUNT};
@@ -18,18 +18,45 @@ pub struct StructuralEncoder {
 }
 
 impl StructuralEncoder {
-    pub fn new(hidden_dim: usize, max_position: usize, device: &Device) -> Self {
+    pub fn new(
+        hidden_dim: usize,
+        max_position: usize,
+        device: &Device,
+    ) -> Self {
         assert!(hidden_dim > 0);
         assert!(max_position > 0);
 
+        let initializer = Initializer::Normal {
+            mean: 0.0,
+            std: 0.02,
+        };
+
         Self {
-            kind_embedding: EmbeddingConfig::new(KIND_COUNT, hidden_dim).init(device),
+            kind_embedding: EmbeddingConfig::new(
+                KIND_COUNT,
+                hidden_dim,
+            )
+                .with_initializer(initializer.clone())
+                .init(device),
 
-            role_embedding: EmbeddingConfig::new(ROLE_COUNT, hidden_dim).init(device),
+            role_embedding: EmbeddingConfig::new(
+                ROLE_COUNT,
+                hidden_dim,
+            )
+                .with_initializer(initializer.clone())
+                .init(device),
 
-            position_embedding: EmbeddingConfig::new(max_position + 1, hidden_dim).init(device),
+            position_embedding: EmbeddingConfig::new(
+                max_position + 1,
+                hidden_dim,
+            )
+                .with_initializer(initializer)
+                .init(device),
 
-            message_projection: LinearConfig::new(hidden_dim * 2, hidden_dim)
+            message_projection: LinearConfig::new(
+                hidden_dim * 2,
+                hidden_dim,
+            )
                 .with_bias(false)
                 .init(device),
 
@@ -112,7 +139,15 @@ impl StructuralEncoder {
         let mut state = kinds + content * content_mask;
 
         // Graphs without edges are also supported.
-        if batch.edges.is_empty() || rounds == 0 {
+        if rounds == 0 {
+            return state;
+        }
+
+        if batch.edges.is_empty() {
+            for _ in 0..rounds {
+                state = self.norm.forward(state);
+            }
+
             return state;
         }
 
